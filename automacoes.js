@@ -1,8 +1,14 @@
-// SHADOW X — Sistema de automações
+
+'use strict';
+
+// ======================================================
+// SHADOW X — SISTEMA AVANÇADO DE AUTOMAÇÕES
+// Discord.js v14 | Node.js
+// ======================================================
+
 const {
   SlashCommandBuilder: Cmd,
   EmbedBuilder,
-  AttachmentBuilder,
   ChannelType,
   PermissionFlagsBits: P,
   MessageFlags
@@ -10,137 +16,309 @@ const {
 
 const { randomUUID } = require('crypto');
 
-const comandos = [];
-const nomes = new Set();
-const dados = new Map();
-const canaisDados = new Map();
-const cooldowns = new Map();
+// ======================================================
+// CONFIGURAÇÕES
+// ======================================================
 
-let bot;
-let executando = false;
+const COR = 0xFFFFFF;
+const CANAL_DADOS = 'shadow-automacoes';
+
+let bot = null;
+let tarefas = new Map();
+let canaisDados = new Map();
+let cooldowns = new Map();
+
 let statusPersonalizado = null;
-let statusIndex = 0;
+let intervaloPrincipal = null;
+let carregado = false;
 
-const cartao = (titulo, texto) =>
-  new EmbedBuilder()
-    .setColor(0x7c5cff)
-    .setTitle(titulo)
-    .setDescription(texto)
+const MAX_TAREFAS = 500;
+
+// ======================================================
+// EMBEDS E RESPOSTAS
+// ======================================================
+
+function embed(titulo, descricao) {
+  return new EmbedBuilder()
+    .setColor(COR)
+    .setTitle(`SHADOW X | ${titulo}`)
+    .setDescription(descricao)
+    .setFooter({ text: 'SHADOW X • Sistema de automações' })
     .setTimestamp();
+}
 
-const comando = (nome, descricao, admin = true) => {
-  const c = new Cmd().setName(nome).setDescription(descricao);
-  if (admin) c.setDefaultMemberPermissions(P.Administrator);
+async function responder(i, texto, cor = COR) {
+  const e = new EmbedBuilder()
+    .setColor(cor)
+    .setDescription(texto)
+    .setFooter({ text: 'SHADOW X • Automação' });
+
+  if (i.deferred || i.replied) {
+    return i.editReply({ embeds: [e] });
+  }
+
+  return i.reply({
+    embeds: [e],
+    flags: MessageFlags.Ephemeral
+  });
+}
+
+function admin(i) {
+  return Boolean(i.memberPermissions?.has(P.Administrator));
+}
+
+function numero(valor, minimo, maximo) {
+  return Number.isInteger(valor) &&
+    valor >= minimo &&
+    valor <= maximo;
+}
+
+function limparTexto(texto, limite = 1800) {
+  return String(texto || '').trim().slice(0, limite);
+}
+
+function nomeSeguro(nome) {
+  return String(nome || 'temporario')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 90) || 'temporario';
+}
+
+// ======================================================
+// COMANDOS
+// ======================================================
+
+const comandos = [];
+
+function comando(nome, descricao, administrador = true) {
+  const c = new Cmd()
+    .setName(nome)
+    .setDescription(descricao);
+
+  if (administrador) {
+    c.setDefaultMemberPermissions(P.Administrator);
+  }
+
   comandos.push(c);
-  nomes.add(nome);
   return c;
-};
+}
 
-const texto = (nome, descricao, obrigatorio = true) =>
-  o => o.setName(nome).setDescription(descricao).setRequired(obrigatorio);
+comando('temporizador', 'Executar um temporizador', false)
+  .addIntegerOption(o =>
+    o.setName('segundos')
+      .setDescription('Tempo em segundos')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(86400))
+  .addStringOption(o =>
+    o.setName('mensagem')
+      .setDescription('Mensagem ao terminar')
+      .setMaxLength(1500));
 
-const numero = (nome, descricao, minimo, maximo) =>
-  o => o.setName(nome).setDescription(descricao)
-    .setMinValue(minimo).setMaxValue(maximo).setRequired(true);
+comando('programar', 'Programar uma publicação')
+  .addChannelOption(o =>
+    o.setName('canal')
+      .setDescription('Canal de destino')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(true))
+  .addStringOption(o =>
+    o.setName('data')
+      .setDescription('Data e hora ISO (ex: 2027-01-01T12:00:00)')
+      .setRequired(true))
+  .addStringOption(o =>
+    o.setName('mensagem')
+      .setDescription('Mensagem da publicação')
+      .setRequired(true)
+      .setMaxLength(1800));
 
-const opcoes = [
-  comando('temporizador', 'Inicia um temporizador privado.', false)
-    .addIntegerOption(numero('segundos', 'Duração em segundos', 5, 86400))
-    .addStringOption(texto('mensagem', 'Mensagem ao terminar', false)),
+comando('publicacao', 'Criar publicação recorrente')
+  .addChannelOption(o =>
+    o.setName('canal')
+      .setDescription('Canal de destino')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(true))
+  .addIntegerOption(o =>
+    o.setName('intervalo')
+      .setDescription('Intervalo em minutos')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(43200))
+  .addStringOption(o =>
+    o.setName('mensagem')
+      .setDescription('Mensagem automática')
+      .setRequired(true)
+      .setMaxLength(1800));
 
-  comando('programar', 'Programa uma mensagem para uma data.')
-    .addChannelOption(o => o.setName('canal').setDescription('Canal de destino')
-      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
-    .addStringOption(texto('data', 'Data ISO: 2026-12-27T18:00:00-03:00'))
-    .addStringOption(texto('mensagem', 'Mensagem que será enviada')),
+comando('limpezaauto', 'Configurar limpeza automática')
+  .addChannelOption(o =>
+    o.setName('canal')
+      .setDescription('Canal que será limpo')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(true))
+  .addIntegerOption(o =>
+    o.setName('intervalo')
+      .setDescription('Intervalo em minutos')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(10080))
+  .addIntegerOption(o =>
+    o.setName('quantidade')
+      .setDescription('Quantidade de mensagens')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(100));
 
-  comando('publicacao', 'Cria uma publicação automática.')
-    .addChannelOption(o => o.setName('canal').setDescription('Canal de destino')
-      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
-    .addIntegerOption(numero('intervalo', 'Intervalo em minutos', 5, 10080))
-    .addStringOption(texto('mensagem', 'Mensagem automática')),
+comando('pararlimpeza', 'Parar limpeza automática')
+  .addChannelOption(o =>
+    o.setName('canal')
+      .setDescription('Canal')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(true));
 
-  comando('limpezaauto', 'Ativa limpeza automática de mensagens.')
-    .addChannelOption(o => o.setName('canal').setDescription('Canal')
-      .addChannelTypes(ChannelType.GuildText).setRequired(true))
-    .addIntegerOption(numero('intervalo', 'Intervalo em minutos', 5, 10080))
-    .addIntegerOption(numero('quantidade', 'Mensagens por limpeza', 1, 100)),
+comando('cargotemporario', 'Dar um cargo temporário')
+  .addUserOption(o =>
+    o.setName('membro')
+      .setDescription('Membro')
+      .setRequired(true))
+  .addRoleOption(o =>
+    o.setName('cargo')
+      .setDescription('Cargo temporário')
+      .setRequired(true))
+  .addIntegerOption(o =>
+    o.setName('duracao')
+      .setDescription('Duração em minutos')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(525600));
 
-  comando('pararlimpeza', 'Desativa a limpeza automática de um canal.')
-    .addChannelOption(o => o.setName('canal').setDescription('Canal')
-      .addChannelTypes(ChannelType.GuildText).setRequired(true)),
-
-  comando('cargotemporario', 'Entrega um cargo por tempo limitado.')
-    .addUserOption(texto('membro', 'Membro'))
-    .addRoleOption(texto('cargo', 'Cargo'))
-    .addStringOption(texto('duracao', 'Ex.: 30m, 2h ou 7d')),
-
-  comando('canaltemporario', 'Cria um canal que será apagado automaticamente.')
-    .addStringOption(texto('nome', 'Nome do canal'))
-    .addStringOption(texto('duracao', 'Ex.: 30m, 2h ou 7d'))
-    .addStringOption(o => o.setName('tipo').setDescription('Tipo do canal')
+comando('canaltemporario', 'Criar canal temporário')
+  .addStringOption(o =>
+    o.setName('nome')
+      .setDescription('Nome do canal')
+      .setRequired(true)
+      .setMaxLength(90))
+  .addIntegerOption(o =>
+    o.setName('duracao')
+      .setDescription('Duração em minutos')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(10080))
+  .addStringOption(o =>
+    o.setName('tipo')
+      .setDescription('Tipo do canal')
       .setRequired(true)
       .addChoices(
         { name: 'Texto', value: 'texto' },
         { name: 'Voz', value: 'voz' }
       ))
-    .addUserOption(o => o.setName('membro').setDescription('Pessoa que poderá acessar').setRequired(false)),
+  .addUserOption(o =>
+    o.setName('membro')
+      .setDescription('Membro que poderá acessar')
+      .setRequired(false));
 
-  comando('respostaauto', 'Cadastra uma resposta automática.')
-    .addStringOption(texto('palavra', 'Palavra ou frase que ativa a resposta'))
-    .addStringOption(texto('resposta', 'Resposta do bot')),
+comando('respostaauto', 'Criar resposta automática')
+  .addStringOption(o =>
+    o.setName('palavra')
+      .setDescription('Palavra ou expressão')
+      .setRequired(true)
+      .setMaxLength(100))
+  .addStringOption(o =>
+    o.setName('resposta')
+      .setDescription('Resposta do bot')
+      .setRequired(true)
+      .setMaxLength(1500));
 
-  comando('removerresposta', 'Remove uma resposta automática.')
-    .addStringOption(texto('palavra', 'Palavra cadastrada')),
+comando('removerresposta', 'Remover resposta automática')
+  .addStringOption(o =>
+    o.setName('palavra')
+      .setDescription('Palavra cadastrada')
+      .setRequired(true)
+      .setMaxLength(100));
 
-  comando('alerta', 'Envia um alerta para um canal.')
-    .addChannelOption(o => o.setName('canal').setDescription('Canal')
-      .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(true))
-    .addStringOption(texto('mensagem', 'Texto do alerta')),
+comando('alerta', 'Enviar um alerta para um canal')
+  .addChannelOption(o =>
+    o.setName('canal')
+      .setDescription('Canal de destino')
+      .addChannelTypes(ChannelType.GuildText)
+      .setRequired(true))
+  .addStringOption(o =>
+    o.setName('mensagem')
+      .setDescription('Texto do alerta')
+      .setRequired(true)
+      .setMaxLength(1800));
 
-  comando('lembrete', 'Envia um lembrete privado depois de alguns minutos.', false)
-    .addIntegerOption(numero('minutos', 'Quando lembrar', 1, 10080))
-    .addStringOption(texto('mensagem', 'O que você quer lembrar')),
+comando('lembrete', 'Criar um lembrete', false)
+  .addIntegerOption(o =>
+    o.setName('minutos')
+      .setDescription('Tempo em minutos')
+      .setRequired(true)
+      .setMinValue(1)
+      .setMaxValue(10080))
+  .addStringOption(o =>
+    o.setName('mensagem')
+      .setDescription('Texto do lembrete')
+      .setRequired(true)
+      .setMaxLength(1500));
 
-  comando('backup', 'Gera um backup da estrutura do servidor.'),
+comando('backup', 'Criar backup da estrutura do servidor');
 
-  comando('statusauto', 'Define frases para o status automático.')
-    .addStringOption(texto('frases', 'Separe as frases com |')),
+comando('statusauto', 'Configurar status personalizado')
+  .addStringOption(o =>
+    o.setName('frases')
+      .setDescription('Separe as frases com |')
+      .setRequired(true)
+      .setMaxLength(500));
 
-  comando('statuspadrao', 'Volta ao status automático padrão.')
-];
+comando('statuspadrao', 'Restaurar status padrão');
 
-for (const c of comandos) c.toJSON();
+comando('listarautomacoes', 'Listar automações cadastradas');
 
-function duracao(valor) {
-  const m = /^(\d+)(s|m|h|d)$/i.exec(String(valor || '').trim());
-  if (!m) return null;
+comando('cancelarautomacao', 'Cancelar uma automação')
+  .addStringOption(o =>
+    o.setName('id')
+      .setDescription('ID da automação')
+      .setRequired(true));
 
-  const quantidade = Number(m[1]);
-  const unidade = m[2].toLowerCase();
-  const fator = { s: 1000, m: 60000, h: 3600000, d: 86400000 }[unidade];
-  const total = quantidade * fator;
+// ======================================================
+// ARMAZENAMENTO PERSISTENTE
+// ======================================================
 
-  if (!Number.isSafeInteger(total) || total < 5000 || total > 30 * 86400000) return null;
-  return total;
-}
+function tarefasDoServidor(guildId) {
+  if (!tarefas.has(guildId)) {
+    tarefas.set(guildId, []);
+  }
 
-function canalDeDados(guild) {
-  return guild.channels.cache.find(c => c.name === 'shadow-automacoes');
+  return tarefas.get(guildId);
 }
 
 async function prepararArmazenamento(guild) {
-  let canal = canalDeDados(guild);
+  let canal = guild.channels.cache.find(
+    c => c.name === CANAL_DADOS &&
+      c.type === ChannelType.GuildText
+  );
 
   if (!canal) {
     canal = await guild.channels.create({
-      name: 'shadow-automacoes',
+      name: CANAL_DADOS,
       type: ChannelType.GuildText,
+      topic: 'Armazenamento interno do SHADOW X.',
       permissionOverwrites: [
-        { id: guild.id, deny: [P.ViewChannel] },
+        {
+          id: guild.roles.everyone.id,
+          deny: [P.ViewChannel]
+        },
         {
           id: bot.user.id,
-          allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.ManageMessages]
+          allow: [
+            P.ViewChannel,
+            P.SendMessages,
+            P.ReadMessageHistory,
+            P.ManageMessages
+          ]
         }
       ]
     });
@@ -148,143 +326,695 @@ async function prepararArmazenamento(guild) {
 
   canaisDados.set(guild.id, canal);
 
-  let antes;
-  let continuar = true;
+  const mensagens = await canal.messages.fetch({ limit: 100 });
 
-  while (continuar) {
-    const lote = await canal.messages.fetch({ limit: 100, ...(antes ? { before: antes } : {}) });
-    if (!lote.size) break;
+  const registro = mensagens.find(
+    m => m.author.id === bot.user.id &&
+      m.content.startsWith('SHADOW_AUTOMACOES:')
+  );
 
-    for (const msg of lote.values()) {
-      if (msg.author.id !== bot.user.id) continue;
+  if (registro) {
+    try {
+      const dados = JSON.parse(
+        registro.content.slice('SHADOW_AUTOMACOES:'.length)
+      );
 
-      try {
-        const item = JSON.parse(msg.content);
-        if (!item.id || !item.tipo) continue;
-        item.mensagemId = msg.id;
-        dados.set(item.id, item);
-      } catch {}
+      tarefas.set(
+        guild.id,
+        Array.isArray(dados.tarefas) ? dados.tarefas : []
+      );
+
+      if (dados.status && Array.isArray(dados.status)) {
+        statusPersonalizado = dados.status;
+      }
+    } catch (e) {
+      console.error('[SHADOW X] Erro ao carregar dados:', e);
     }
-
-    antes = lote.last().id;
-    continuar = lote.size === 100;
-  }
-}
-
-async function salvar(item) {
-  const canal = canaisDados.get(item.guildId);
-  if (!canal) throw new Error('Armazenamento não preparado.');
-
-  const conteudo = JSON.stringify(item);
-  if (conteudo.length > 1900) throw new Error('Configuração muito grande.');
-
-  if (item.mensagemId) {
-    const msg = await canal.messages.fetch(item.mensagemId);
-    await msg.edit(conteudo);
   } else {
-    const msg = await canal.send(conteudo);
-    item.mensagemId = msg.id;
-  }
-
-  dados.set(item.id, item);
-}
-
-async function remover(item) {
-  dados.delete(item.id);
-  const canal = canaisDados.get(item.guildId);
-
-  if (canal && item.mensagemId) {
-    const msg = await canal.messages.fetch(item.mensagemId).catch(() => null);
-    if (msg) await msg.delete().catch(() => {});
+    tarefasDoServidor(guild.id);
   }
 }
 
-async function criar(tipo, guildId, propriedades) {
-  const item = {
-    id: randomUUID().slice(0, 8),
-    tipo,
-    guildId,
-    ...propriedades
+async function salvar(guildId) {
+  const canal = canaisDados.get(guildId);
+  if (!canal) return;
+
+  const dados = {
+    tarefas: tarefasDoServidor(guildId),
+    status: statusPersonalizado
   };
 
-  await salvar(item);
-  return item;
-}
+  const conteudo =
+    'SHADOW_AUTOMACOES:' + JSON.stringify(dados);
 
-async function enviarPrivado(userId, conteudo) {
-  const usuario = await bot.users.fetch(userId);
-  await usuario.send(conteudo);
-}
+  try {
+    const mensagens = await canal.messages.fetch({ limit: 100 });
 
-async function executar(item) {
-  const guild = bot.guilds.cache.get(item.guildId);
-  if (!guild) return remover(item);
+    const registro = mensagens.find(
+      m => m.author.id === bot.user.id &&
+        m.content.startsWith('SHADOW_AUTOMACOES:')
+    );
 
-  if (item.tipo === 'mensagem' || item.tipo === 'lembrete' || item.tipo === 'temporizador') {
-    if (item.tipo === 'mensagem') {
-      const canal = guild.channels.cache.get(item.canalId);
-      if (canal) await canal.send(item.conteudo);
+    if (registro) {
+      await registro.edit({ content: conteudo });
     } else {
-      await enviarPrivado(item.userId, item.conteudo);
+      await canal.send({ content: conteudo });
     }
-    return remover(item);
+  } catch (e) {
+    console.error('[SHADOW X] Erro ao salvar:', e);
+  }
+}
+
+// ======================================================
+// CRIAR E REMOVER TAREFAS
+// ======================================================
+
+function novaTarefa(guildId, dados) {
+  const lista = tarefasDoServidor(guildId);
+
+  if (lista.length >= MAX_TAREFAS) {
+    throw new Error('Limite de automações atingido neste servidor.');
   }
 
-  if (item.tipo === 'cargo') {
-    const membro = await guild.members.fetch(item.userId).catch(() => null);
-    if (membro) await membro.roles.remove(item.roleId).catch(() => {});
-    return remover(item);
+  const tarefa = {
+    id: randomUUID().slice(0, 8),
+    guildId,
+    tentativas: 0,
+    criada: Date.now(),
+    ...dados
+  };
+
+  lista.push(tarefa);
+  return tarefa;
+}
+
+async function removerTarefa(guildId, id) {
+  const lista = tarefasDoServidor(guildId);
+  const tamanho = lista.length;
+
+  tarefas.set(
+    guildId,
+    lista.filter(t => t.id !== id)
+  );
+
+  if (tarefasDoServidor(guildId).length === tamanho) {
+    return false;
   }
 
-  if (item.tipo === 'canal') {
-    const canal = guild.channels.cache.get(item.canalId);
-    if (canal) await canal.delete('Canal temporário expirado').catch(() => {});
-    return remover(item);
-  }
+  await salvar(guildId);
+  return true;
+}
 
-  if (item.tipo === 'publicacao') {
-    const canal = guild.channels.cache.get(item.canalId);
-    if (canal) await canal.send(item.conteudo).catch(() => {});
-    item.proximaExecucao = Date.now() + item.intervalo;
-    return salvar(item);
-  }
+// ======================================================
+// EXECUTOR DE TAREFAS
+// ======================================================
 
-  if (item.tipo === 'limpeza') {
-    const canal = guild.channels.cache.get(item.canalId);
-    if (canal && canal.isTextBased()) {
-      await canal.bulkDelete(item.quantidade, true).catch(() => {});
+async function executarTarefa(t) {
+  const guild = bot.guilds.cache.get(t.guildId);
+  if (!guild) return true;
+
+  try {
+    switch (t.tipo) {
+      case 'mensagem':
+      case 'publicacao': {
+        const canal = await guild.channels.fetch(t.canalId).catch(() => null);
+        if (!canal || !canal.isTextBased()) return true;
+
+        await canal.send({
+          content: t.mensagem,
+          allowedMentions: { parse: [] }
+        });
+
+        if (t.tipo === 'publicacao') {
+          t.proxima = Date.now() + t.intervalo;
+          return false;
+        }
+
+        return true;
+      }
+
+      case 'lembrete':
+      case 'timer': {
+        const usuario = await bot.users.fetch(t.usuarioId).catch(() => null);
+
+        if (usuario) {
+          await usuario.send({
+            embeds: [
+              embed(
+                t.tipo === 'timer' ? 'Temporizador finalizado' : 'Lembrete',
+                t.mensagem
+              )
+            ]
+          });
+        }
+
+        return true;
+      }
+
+      case 'cargo': {
+        const membro = await guild.members.fetch(t.usuarioId).catch(() => null);
+        if (!membro) return true;
+
+        await membro.roles.remove(t.cargoId).catch(() => {});
+        return true;
+      }
+
+      case 'canal': {
+        const canal = await guild.channels.fetch(t.canalId).catch(() => null);
+
+        if (canal) {
+          await canal.delete('SHADOW X: canal temporário expirado');
+        }
+
+        return true;
+      }
+
+      case 'limpeza': {
+        const canal = await guild.channels.fetch(t.canalId).catch(() => null);
+
+        if (!canal || !canal.isTextBased() || !canal.bulkDelete) {
+          return true;
+        }
+
+        await canal.bulkDelete(t.quantidade, true).catch(() => {});
+
+        t.proxima = Date.now() + t.intervalo;
+        return false;
+      }
+
+      default:
+        return true;
     }
-    item.proximaExecucao = Date.now() + item.intervalo;
-    return salvar(item);
+  } catch (e) {
+    console.error('[SHADOW X] Erro na tarefa:', t.id, e);
+
+    t.tentativas = (t.tentativas || 0) + 1;
+
+    if (t.tentativas >= 5) {
+      console.error('[SHADOW X] Tarefa removida após 5 falhas:', t.id);
+      return true;
+    }
+
+    t.proxima = Date.now() + 60000;
+    return false;
   }
 }
 
 async function verificarAgendamentos() {
-  if (executando) return;
-  executando = true;
+  if (!bot) return;
 
-  try {
-    const agora = Date.now();
+  for (const [guildId, lista] of tarefas.entries()) {
+    let alterou = false;
 
-    for (const item of [...dados.values()]) {
-      if (!item.proximaExecucao || item.proximaExecucao > agora) continue;
+    for (const tarefa of [...lista]) {
+      if (!tarefa.proxima || tarefa.proxima > Date.now()) continue;
 
-      try {
-        await executar(item);
-      } catch (e) {
-        console.error('Automação SHADOW X:', item.tipo, e.message);
+      const remover = await executarTarefa(tarefa);
 
-        if (['mensagem', 'lembrete', 'temporizador', 'cargo', 'canal'].includes(item.tipo)) {
-          await remover(item);
-        } else {
-          item.proximaExecucao = Date.now() + 60000;
-          await salvar(item).catch(() => {});
-        }
+      if (remover) {
+        await removerTarefa(guildId, tarefa.id);
+        alterou = true;
+      } else {
+        alterou = true;
       }
     }
-  } finally {
-    executando = false;
+
+    if (alterou) {
+      await salvar(guildId);
+    }
   }
+}
+
+// ======================================================
+// COMANDOS — TEMPORIZADOR E LEMBRETE
+// ======================================================
+
+async function criarTemporizador(i, tipo) {
+  const segundos = i.options.getInteger('segundos');
+  const mensagem = limparTexto(
+    i.options.getString('mensagem') || 'Seu temporizador terminou!'
+  );
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'timer',
+    usuarioId: i.user.id,
+    mensagem,
+    proxima: Date.now() + segundos * 1000
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `⏱️ Temporizador iniciado!\n**ID:** \`${t.id}\`\n**Tempo:** ${segundos} segundos.`
+  );
+}
+
+async function criarLembrete(i) {
+  const minutos = i.options.getInteger('minutos');
+  const mensagem = limparTexto(i.options.getString('mensagem'));
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'lembrete',
+    usuarioId: i.user.id,
+    mensagem,
+    proxima: Date.now() + minutos * 60000
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `🔔 Lembrete criado!\n**ID:** \`${t.id}\`\n**Será enviado em:** ${minutos} minuto(s).`
+  );
+}
+
+// ======================================================
+// COMANDOS — PUBLICAÇÕES
+// ======================================================
+
+async function programar(i) {
+  const canal = i.options.getChannel('canal');
+  const data = i.options.getString('data');
+  const mensagem = limparTexto(i.options.getString('mensagem'));
+
+  const timestamp = Date.parse(data);
+
+  if (!Number.isFinite(timestamp) || timestamp <= Date.now()) {
+    return responder(i, '❌ Informe uma data futura válida no formato ISO.');
+  }
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'mensagem',
+    canalId: canal.id,
+    mensagem,
+    proxima: timestamp
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `📅 Publicação programada!\n**ID:** \`${t.id}\`\n**Canal:** ${canal}\n**Data:** <t:${Math.floor(timestamp / 1000)}:F>`
+  );
+}
+
+async function publicacao(i) {
+  const canal = i.options.getChannel('canal');
+  const minutos = i.options.getInteger('intervalo');
+  const mensagem = limparTexto(i.options.getString('mensagem'));
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'publicacao',
+    canalId: canal.id,
+    mensagem,
+    intervalo: minutos * 60000,
+    proxima: Date.now() + minutos * 60000
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `🔁 Publicação recorrente criada!\n**ID:** \`${t.id}\`\n**Canal:** ${canal}\n**Intervalo:** ${minutos} minutos.`
+  );
+}
+
+// ======================================================
+// COMANDOS — LIMPEZA AUTOMÁTICA
+// ======================================================
+
+async function limpezaAuto(i) {
+  const canal = i.options.getChannel('canal');
+  const minutos = i.options.getInteger('intervalo');
+  const quantidade = i.options.getInteger('quantidade');
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'limpeza',
+    canalId: canal.id,
+    intervalo: minutos * 60000,
+    quantidade,
+    proxima: Date.now() + minutos * 60000
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `🧹 Limpeza automática configurada!\n**ID:** \`${t.id}\`\n**Canal:** ${canal}\n**Quantidade:** ${quantidade}\n**Intervalo:** ${minutos} minutos.`
+  );
+}
+
+async function pararLimpeza(i) {
+  const canal = i.options.getChannel('canal');
+  const lista = tarefasDoServidor(i.guildId);
+
+  const removidas = lista.filter(
+    t => t.tipo === 'limpeza' && t.canalId === canal.id
+  );
+
+  tarefas.set(
+    i.guildId,
+    lista.filter(
+      t => !(t.tipo === 'limpeza' && t.canalId === canal.id)
+    )
+  );
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    removidas.length
+      ? `✅ Limpeza automática parada em ${canal}.`
+      : 'Não encontrei uma limpeza automática nesse canal.'
+  );
+}
+
+// ======================================================
+// COMANDOS — CARGOS TEMPORÁRIOS
+// ======================================================
+
+async function cargoTemporario(i) {
+  const usuario = i.options.getUser('membro');
+  const cargo = i.options.getRole('cargo');
+  const minutos = i.options.getInteger('duracao');
+
+  const membro = await i.guild.members.fetch(usuario.id).catch(() => null);
+  const botMembro = await i.guild.members.fetchMe();
+
+  if (!membro) {
+    return responder(i, '❌ Membro não encontrado.');
+  }
+
+  if (cargo.managed ||
+      cargo.position >= botMembro.roles.highest.position) {
+    return responder(i, '❌ Não consigo gerenciar esse cargo. Verifique a hierarquia.');
+  }
+
+  if (cargo.position >= i.member.roles.highest.position &&
+      i.guild.ownerId !== i.user.id) {
+    return responder(i, '❌ Esse cargo está acima do seu cargo mais alto.');
+  }
+
+  await membro.roles.add(cargo);
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'cargo',
+    usuarioId: usuario.id,
+    cargoId: cargo.id,
+    proxima: Date.now() + minutos * 60000
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `✅ Cargo temporário aplicado!\n**Membro:** ${usuario}\n**Cargo:** ${cargo}\n**Duração:** ${minutos} minutos.\n**ID:** \`${t.id}\``
+  );
+}
+
+// ======================================================
+// COMANDOS — CANAIS TEMPORÁRIOS
+// ======================================================
+
+async function canalTemporario(i) {
+  const nome = nomeSeguro(i.options.getString('nome'));
+  const minutos = i.options.getInteger('duracao');
+  const tipo = i.options.getString('tipo');
+  const membro = i.options.getUser('membro');
+
+  const tipoCanal = tipo === 'voz'
+    ? ChannelType.GuildVoice
+    : ChannelType.GuildText;
+
+  const permissoes = [
+    {
+      id: i.guild.roles.everyone.id,
+      deny: [P.ViewChannel]
+    },
+    {
+      id: bot.user.id,
+      allow: [
+        P.ViewChannel,
+        P.ManageChannels,
+        P.Connect,
+        P.Speak,
+        P.SendMessages,
+        P.ReadMessageHistory
+      ]
+    },
+    {
+      id: i.user.id,
+      allow: [
+        P.ViewChannel,
+        P.Connect,
+        P.Speak,
+        P.SendMessages,
+        P.ReadMessageHistory
+      ]
+    }
+  ];
+
+  if (membro) {
+    permissoes.push({
+      id: membro.id,
+      allow: [
+        P.ViewChannel,
+        P.Connect,
+        P.Speak,
+        P.SendMessages,
+        P.ReadMessageHistory
+      ]
+    });
+  }
+
+  const canal = await i.guild.channels.create({
+    name,
+    type: tipoCanal,
+    permissionOverwrites: permissoes,
+    reason: 'SHADOW X: canal temporário'
+  });
+
+  const t = novaTarefa(i.guildId, {
+    tipo: 'canal',
+    canalId: canal.id,
+    proxima: Date.now() + minutos * 60000
+  });
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `✅ Canal temporário criado!\n**Canal:** ${canal}\n**Duração:** ${minutos} minutos.\n**ID:** \`${t.id}\``
+  );
+}
+
+// ======================================================
+// COMANDOS — RESPOSTAS AUTOMÁTICAS
+// ======================================================
+
+async function respostaAuto(i) {
+  const palavra = limparTexto(
+    i.options.getString('palavra').toLowerCase(),
+    100
+  );
+
+  const resposta = limparTexto(i.options.getString('resposta'));
+
+  if (palavra.length < 2) {
+    return responder(i, '❌ A palavra precisa ter pelo menos 2 caracteres.');
+  }
+
+  const lista = tarefasDoServidor(i.guildId);
+
+  const existente = lista.find(
+    t => t.tipo === 'resposta' && t.palavra === palavra
+  );
+
+  if (existente) {
+    existente.resposta = resposta;
+  } else {
+    novaTarefa(i.guildId, {
+      tipo: 'resposta',
+      palavra,
+      resposta
+    });
+  }
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    `✅ Resposta automática configurada!\n**Palavra:** \`${palavra}\`\n**Resposta:** ${resposta}`
+  );
+}
+
+async function removerResposta(i) {
+  const palavra = limparTexto(
+    i.options.getString('palavra').toLowerCase(),
+    100
+  );
+
+  const lista = tarefasDoServidor(i.guildId);
+  const tamanho = lista.length;
+
+  tarefas.set(
+    i.guildId,
+    lista.filter(
+      t => !(t.tipo === 'resposta' && t.palavra === palavra)
+    )
+  );
+
+  await salvar(i.guildId);
+
+  return responder(
+    i,
+    tarefasDoServidor(i.guildId).length < tamanho
+      ? `✅ Resposta automática \`${palavra}\` removida.`
+      : '❌ Essa palavra não está cadastrada.'
+  );
+}
+
+// ======================================================
+// SISTEMA DE MENSAGENS AUTOMÁTICAS
+// ======================================================
+
+async function mensagem(m) {
+  if (!m.guild || m.author.bot || !m.content) return;
+
+  const lista = tarefasDoServidor(m.guild.id);
+  const respostas = lista.filter(t => t.tipo === 'resposta');
+
+  if (!respostas.length) return;
+
+  const chave = `${m.guild.id}:${m.author.id}`;
+  const agora = Date.now();
+
+  if ((cooldowns.get(chave) || 0) > agora) return;
+
+  const conteudo = m.content.toLowerCase();
+
+  const encontrada = respostas.find(
+    t => conteudo.includes(t.palavra)
+  );
+
+  if (!encontrada) return;
+
+  cooldowns.set(chave, agora + 5000);
+
+  await m.channel.send({
+    content: encontrada.resposta,
+    allowedMentions: { parse: [] }
+  }).catch(() => {});
+}
+
+// ======================================================
+// COMANDOS — ALERTAS E BACKUP
+// ======================================================
+
+async function alerta(i) {
+  const canal = i.options.getChannel('canal');
+  const mensagem = limparTexto(i.options.getString('mensagem'));
+
+  await canal.send({
+    embeds: [
+      embed('Alerta', mensagem)
+    ],
+    allowedMentions: { parse: [] }
+  });
+
+  return responder(i, `📢 Alerta enviado para ${canal}.`);
+}
+
+async function backup(i) {
+  const canais = await i.guild.channels.fetch();
+
+  const estrutura = canais
+    .filter(Boolean)
+    .map(c => ({
+      nome: c.name,
+      id: c.id,
+      tipo: c.type,
+      categoria: c.parentId,
+      posicao: c.position
+    }));
+
+  const cargos = i.guild.roles.cache
+    .filter(r => r.id !== i.guild.id)
+    .map(r => ({
+      nome: r.name,
+      cor: r.hexColor,
+      posicao: r.position,
+      separado: r.hoist,
+      mentionable: r.mentionable
+    }));
+
+  const dados = {
+    servidor: i.guild.name,
+    servidorId: i.guild.id,
+    criadoEm: new Date().toISOString(),
+    canais: estrutura,
+    cargos
+  };
+
+  const arquivo = Buffer.from(
+    JSON.stringify(dados, null, 2),
+    'utf8'
+  );
+
+  const { AttachmentBuilder } = require('discord.js');
+
+  const anexo = new AttachmentBuilder(arquivo, {
+    name: `shadow-backup-${i.guild.id}.json`
+  });
+
+  return i.reply({
+    embeds: [
+      embed(
+        'Backup criado',
+        `✅ Backup da estrutura gerado.\n\n**Canais:** ${estrutura.length}\n**Cargos:** ${cargos.length}\n\n> Este backup registra a estrutura, mas não restaura mensagens ou permissões automaticamente.`
+      )
+    ],
+    files: [anexo],
+    flags: MessageFlags.Ephemeral
+  });
+}
+
+// ======================================================
+// SISTEMA DE STATUS
+// ======================================================
+
+async function configurarStatus(i) {
+  const frases = i.options.getString('frases')
+    .split('|')
+    .map(f => limparTexto(f, 100))
+    .filter(Boolean)
+    .slice(0, 10);
+
+  if (!frases.length) {
+    return responder(i, '❌ Informe pelo menos uma frase.');
+  }
+
+  statusPersonalizado = frases;
+
+  for (const guildId of tarefas.keys()) {
+    await salvar(guildId);
+  }
+
+  return responder(
+    i,
+    `✅ Status personalizado configurado!\n\n${frases.map((f, n) => `**${n + 1}.** ${f}`).join('\n')}`
+  );
+}
+
+async function restaurarStatus(i) {
+  statusPersonalizado = null;
+
+  for (const guildId of tarefas.keys()) {
+    await salvar(guildId);
+  }
+
+  return responder(i, '✅ O status personalizado foi removido.');
 }
 
 function atualizarStatus() {
@@ -293,277 +1023,190 @@ function atualizarStatus() {
   const frases = statusPersonalizado?.length
     ? statusPersonalizado
     : [
-        `👥 ${bot.guilds.cache.reduce((n, g) => n + g.memberCount, 0)} membros`,
-        '🌑 SHADOW X',
-        'Use /ajuda'
+        'SHADOW X',
+        'Protegendo sua comunidade',
+        'Use /ajuda',
+        `${bot.guilds.cache.size} servidores`
       ];
 
-  bot.user.setActivity(frases[statusIndex++ % frases.length], { type: 4 });
+  const frase = frases[Math.floor(Math.random() * frases.length)];
+
+  bot.user.setActivity(frase).catch(() => {});
 }
 
-async function tratar(i) {
-  const c = i.commandName;
-  const op = i.options;
+// ======================================================
+// LISTAR E CANCELAR
+// ======================================================
 
-  const privados = ['temporizador', 'lembrete'];
-  await i.deferReply(privados.includes(c) ? { flags: MessageFlags.Ephemeral } : { flags: MessageFlags.Ephemeral });
+async function listar(i) {
+  const lista = tarefasDoServidor(i.guildId);
 
-  const admin = i.memberPermissions?.has(P.Administrator);
-  if (!privados.includes(c) && !admin) return i.editReply('❌ Apenas administradores podem usar esse comando.');
-
-  if (c === 'temporizador') {
-    const segundos = op.getInteger('segundos');
-    const mensagem = op.getString('mensagem') || '⏰ Seu temporizador terminou!';
-    const item = await criar('temporizador', i.guild.id, {
-      userId: i.user.id,
-      conteudo: `⏰ **Temporizador finalizado!**\n${mensagem}`,
-      proximaExecucao: Date.now() + segundos * 1000
-    });
-    return i.editReply(`⏱️ Temporizador iniciado! Avisarei você em ${segundos} segundos. ID: \`${item.id}\``);
+  if (!lista.length) {
+    return responder(i, '📭 Não existem automações cadastradas.');
   }
 
-  if (c === 'programar') {
-    const data = Date.parse(op.getString('data'));
-    if (!Number.isFinite(data) || data < Date.now() + 10000) {
-      return i.editReply('❌ Data inválida. Use ISO com fuso horário, por exemplo: `2026-12-27T18:00:00-03:00`.');
-    }
-    const item = await criar('mensagem', i.guild.id, {
-      canalId: op.getChannel('canal').id,
-      conteudo: op.getString('mensagem'),
-      proximaExecucao: data
-    });
-    return i.editReply(`✅ Mensagem programada. ID: \`${item.id}\``);
-  }
-
-  if (c === 'publicacao') {
-    const item = await criar('publicacao', i.guild.id, {
-      canalId: op.getChannel('canal').id,
-      conteudo: op.getString('mensagem'),
-      intervalo: op.getInteger('intervalo') * 60000,
-      proximaExecucao: Date.now() + op.getInteger('intervalo') * 60000
-    });
-    return i.editReply(`✅ Publicação automática criada. ID: \`${item.id}\``);
-  }
-
-  if (c === 'limpezaauto') {
-    const canal = op.getChannel('canal');
-    if ([...dados.values()].some(x => x.tipo === 'limpeza' && x.canalId === canal.id)) {
-      return i.editReply('Já existe uma limpeza automática nesse canal.');
-    }
-    const minutos = op.getInteger('intervalo');
-    const item = await criar('limpeza', i.guild.id, {
-      canalId: canal.id,
-      quantidade: op.getInteger('quantidade'),
-      intervalo: minutos * 60000,
-      proximaExecucao: Date.now() + minutos * 60000
-    });
-    return i.editReply(`🧹 Limpeza automática ativada em ${canal}. Ela apagará até ${item.quantidade} mensagens a cada ${minutos} minutos. ID: \`${item.id}\``);
-  }
-
-  if (c === 'pararlimpeza') {
-    const canal = op.getChannel('canal');
-    const item = [...dados.values()].find(x => x.tipo === 'limpeza' && x.canalId === canal.id);
-    if (!item) return i.editReply('Não existe limpeza automática nesse canal.');
-    await remover(item);
-    return i.editReply('✅ Limpeza automática desativada.');
-  }
-
-  if (c === 'cargotemporario') {
-    const membro = op.getMember('membro');
-    const cargo = op.getRole('cargo');
-    const tempo = duracao(op.getString('duracao'));
-
-    if (!tempo) return i.editReply('Duração inválida. Use `30m`, `2h` ou `7d` (mínimo 5 segundos e máximo 30 dias).');
-    if (!membro || !cargo) return i.editReply('Membro ou cargo inválido.');
-    if (cargo.managed || cargo.position >= i.guild.members.me.roles.highest.position) {
-      return i.editReply('Não consigo gerenciar esse cargo. Verifique a hierarquia.');
-    }
-
-    await membro.roles.add(cargo);
-    const item = await criar('cargo', i.guild.id, {
-      userId: membro.id,
-      roleId: cargo.id,
-      proximaExecucao: Date.now() + tempo
-    });
-    return i.editReply(`✅ ${cargo} entregue a ${membro} temporariamente. ID: \`${item.id}\``);
-  }
-
-  if (c === 'canaltemporario') {
-    const nome = op.getString('nome').toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 80);
-    const tempo = duracao(op.getString('duracao'));
-    if (!tempo) return i.editReply('Duração inválida. Use `30m`, `2h` ou `7d` (mínimo 5 segundos e máximo 30 dias).');
-
-    const membro = op.getMember('membro') || i.member;
-    const tipo = op.getString('tipo') === 'voz' ? ChannelType.GuildVoice : ChannelType.GuildText;
-    const permissoes = [
-      { id: i.guild.id, deny: [P.ViewChannel] },
-      { id: membro.id, allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.Connect] },
-      { id: bot.user.id, allow: [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.ManageChannels, P.Connect] }
-    ];
-
-    const canal = await i.guild.channels.create({
-      name,
-      type: tipo,
-      permissionOverwrites: permissoes
-    });
-
-    await criar('canal', i.guild.id, {
-      canalId: canal.id,
-      proximaExecucao: Date.now() + tempo
-    });
-    return i.editReply(`✅ Canal temporário criado: ${canal}. Será removido após o prazo.`);
-  }
-
-  if (c === 'respostaauto') {
-    const palavra = op.getString('palavra').trim().toLowerCase();
-    const resposta = op.getString('resposta').trim();
-
-    if (palavra.length < 2 || resposta.length > 1500) {
-      return i.editReply('A palavra precisa ter pelo menos 2 caracteres e a resposta até 1500.');
-    }
-
-    const antiga = [...dados.values()].find(x =>
-      x.tipo === 'resposta' && x.guildId === i.guild.id && x.palavra === palavra
-    );
-    if (antiga) await remover(antiga);
-
-    await criar('resposta', i.guild.id, { palavra, conteudo: resposta });
-    return i.editReply(`✅ Resposta automática cadastrada para **${palavra}**.`);
-  }
-
-  if (c === 'removerresposta') {
-    const palavra = op.getString('palavra').trim().toLowerCase();
-    const item = [...dados.values()].find(x =>
-      x.tipo === 'resposta' && x.guildId === i.guild.id && x.palavra === palavra
-    );
-    if (!item) return i.editReply('Não encontrei essa resposta automática.');
-    await remover(item);
-    return i.editReply('✅ Resposta automática removida.');
-  }
-
-  if (c === 'alerta') {
-    const canal = op.getChannel('canal');
-    await canal.send({
-      embeds: [cartao('🚨 ALERTA SHADOW X', op.getString('mensagem'))]
-    });
-    return i.editReply(`✅ Alerta enviado para ${canal}.`);
-  }
-
-  if (c === 'lembrete') {
-    const minutos = op.getInteger('minutos');
-    const item = await criar('lembrete', i.guild.id, {
-      userId: i.user.id,
-      conteudo: `🔔 **Seu lembrete:**\n${op.getString('mensagem')}`,
-      proximaExecucao: Date.now() + minutos * 60000
-    });
-    return i.editReply(`🔔 Lembrete criado! Vou enviar uma mensagem privada em ${minutos} minutos. ID: \`${item.id}\``);
-  }
-
-  if (c === 'backup') {
-    const canais = i.guild.channels.cache.map(x => ({
-      id: x.id,
-      nome: x.name,
-      tipo: x.type,
-      categoria: x.parentId,
-      posicao: x.position
-    }));
-
-    const cargos = i.guild.roles.cache
-      .filter(x => x.id !== i.guild.id)
-      .map(x => ({
-        id: x.id,
-        nome: x.name,
-        cor: x.hexColor,
-        posicao: x.position,
-        permissões: x.permissions.bitfield.toString()
-      }));
-
-    const backup = {
-      servidor: i.guild.name,
-      servidorId: i.guild.id,
-      criadoEm: new Date().toISOString(),
-      canais,
-      cargos
+  const texto = lista.slice(0, 25).map(t => {
+    const nomes = {
+      mensagem: 'Publicação agendada',
+      publicacao: 'Publicação recorrente',
+      limpeza: 'Limpeza automática',
+      cargo: 'Cargo temporário',
+      canal: 'Canal temporário',
+      lembrete: 'Lembrete',
+      timer: 'Temporizador',
+      resposta: 'Resposta automática'
     };
 
-    const arquivo = new AttachmentBuilder(
-      Buffer.from(JSON.stringify(backup, null, 2), 'utf8'),
-      { name: `shadow-x-backup-${i.guild.id}.json` }
-    );
+    const quando = t.proxima
+      ? ` • <t:${Math.floor(t.proxima / 1000)}:R>`
+      : '';
 
-    return i.editReply({
-      content: '✅ Backup da estrutura do servidor gerado. Guarde esse arquivo em local seguro.',
-      files: [arquivo]
-    });
+    return `**${nomes[t.tipo] || t.tipo}**\nID: \`${t.id}\`${quando}`;
+  }).join('\n\n');
+
+  return responder(
+    i,
+    `📋 **Automações: ${lista.length}**\n\n${texto}`
+  );
+}
+
+async function cancelar(i) {
+  const id = i.options.getString('id');
+  const sucesso = await removerTarefa(i.guildId, id);
+
+  return responder(
+    i,
+    sucesso
+      ? `✅ Automação \`${id}\` cancelada.`
+      : `❌ Não encontrei a automação \`${id}\`.`
+  );
+}
+
+// ======================================================
+// ROTEADOR DE COMANDOS
+// ======================================================
+
+const nomes = new Set(comandos.map(c => c.name));
+
+async function tratar(i) {
+  if (!i.isChatInputCommand()) return;
+
+  if (!nomes.has(i.commandName)) return;
+
+  const comandoNome = i.commandName;
+
+  const publicos = ['temporizador', 'lembrete'];
+
+  if (!publicos.includes(comandoNome) && !admin(i)) {
+    return responder(i, '❌ Você precisa ser administrador para usar esse comando.');
   }
 
-  if (c === 'statusauto') {
-    const frases = op.getString('frases').split('|').map(x => x.trim()).filter(Boolean);
-    if (!frases.length || frases.length > 10 || frases.some(x => x.length > 100)) {
-      return i.editReply('Informe de 1 a 10 frases, cada uma com até 100 caracteres, separadas por |.');
+  try {
+    switch (comandoNome) {
+      case 'temporizador':
+        return await criarTemporizador(i, 'timer');
+
+      case 'lembrete':
+        return await criarLembrete(i);
+
+      case 'programar':
+        return await programar(i);
+
+      case 'publicacao':
+        return await publicacao(i);
+
+      case 'limpezaauto':
+        return await limpezaAuto(i);
+
+      case 'pararlimpeza':
+        return await pararLimpeza(i);
+
+      case 'cargotemporario':
+        return await cargoTemporario(i);
+
+      case 'canaltemporario':
+        return await canalTemporario(i);
+
+      case 'respostaauto':
+        return await respostaAuto(i);
+
+      case 'removerresposta':
+        return await removerResposta(i);
+
+      case 'alerta':
+        return await alerta(i);
+
+      case 'backup':
+        return await backup(i);
+
+      case 'statusauto':
+        return await configurarStatus(i);
+
+      case 'statuspadrao':
+        return await restaurarStatus(i);
+
+      case 'listarautomacoes':
+        return await listar(i);
+
+      case 'cancelarautomacao':
+        return await cancelar(i);
+    }
+  } catch (e) {
+    console.error(`[SHADOW X] Erro em /${comandoNome}:`, e);
+
+    if (i.deferred || i.replied) {
+      return i.editReply({
+        content: '❌ Ocorreu um erro ao executar essa automação.',
+        embeds: []
+      }).catch(() => {});
     }
 
-    statusPersonalizado = frases;
-    const antiga = [...dados.values()].find(x => x.tipo === 'status' && x.guildId === i.guild.id);
-    if (antiga) await remover(antiga);
-    await criar('status', i.guild.id, { frases });
-    atualizarStatus();
-    return i.editReply('✅ Status automático atualizado.');
-  }
-
-  if (c === 'statuspadrao') {
-    statusPersonalizado = null;
-    const antiga = [...dados.values()].find(x => x.tipo === 'status' && x.guildId === i.guild.id);
-    if (antiga) await remover(antiga);
-    atualizarStatus();
-    return i.editReply('✅ Status padrão restaurado.');
+    return responder(
+      i,
+      '❌ Não foi possível executar. Verifique as permissões do bot e tente novamente.'
+    ).catch(() => {});
   }
 }
 
-async function mensagem(m) {
-  if (!m.guild || m.author.bot || !m.content) return;
-
-  const agora = Date.now();
-  const chave = `${m.guild.id}:${m.channel.id}:${m.author.id}`;
-  if ((cooldowns.get(chave) || 0) > agora) return;
-
-  const conteudo = m.content.toLowerCase();
-  const resposta = [...dados.values()].find(x =>
-    x.tipo === 'resposta' &&
-    x.guildId === m.guild.id &&
-    conteudo.includes(x.palavra)
-  );
-
-  if (!resposta) return;
-
-  cooldowns.set(chave, agora + 10000);
-  await m.reply({
-    content: resposta.conteudo,
-    allowedMentions: { parse: [] }
-  }).catch(() => {});
-}
+// ======================================================
+// INICIALIZAÇÃO
+// ======================================================
 
 async function iniciar(cliente) {
+  if (bot) return;
+
   bot = cliente;
 
   for (const guild of bot.guilds.cache.values()) {
-    await prepararArmazenamento(guild);
+    await prepararArmazenamento(guild).catch(e => {
+      console.error(
+        `[SHADOW X] Não foi possível preparar ${guild.name}:`,
+        e
+      );
+    });
   }
 
-  const statusSalvo = [...dados.values()].find(x => x.tipo === 'status');
-  if (statusSalvo) statusPersonalizado = statusSalvo.frases;
+  bot.on('guildCreate', async guild => {
+    await prepararArmazenamento(guild).catch(console.error);
+  });
 
-  setInterval(verificarAgendamentos, 15000);
-  setInterval(atualizarStatus, 30000);
-  setInterval(() => {
-    for (const [chave, tempo] of cooldowns) {
-      if (tempo < Date.now()) cooldowns.delete(chave);
-    }
-  }, 60000);
+  if (intervaloPrincipal) {
+    clearInterval(intervaloPrincipal);
+  }
+
+  intervaloPrincipal = setInterval(async () => {
+    await verificarAgendamentos().catch(console.error);
+    atualizarStatus();
+  }, 15000);
 
   atualizarStatus();
-  console.log('Automações SHADOW X carregadas.');
+
+  console.log('[SHADOW X] Sistema de automações iniciado.');
 }
+
+// ======================================================
+// EXPORTAÇÕES
+// ======================================================
 
 module.exports = {
   comandos: comandos.map(c => c.toJSON()),
