@@ -1,1 +1,10 @@
-{"scripts":{"start":"node index.js"},"dependencies":{"discord.js":"^14","express":"^4"}}
+
+{
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "discord.js": "^14",
+    "express": "^4"
+  }
+}
