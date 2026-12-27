@@ -28,6 +28,19 @@ ajustar('index.js', [
 $&`],
   ['status, antiraid e castigo', /return responder\(\s*(?=`|comando ===)/g, 'return responder(i, '],
   ['botões e formulários', /if \(!modal && !botaoInteracao\) \{/, 'if (!i.deferred) {'],
+  ['cor roxa', /const COR = 0xFFFFFF;/, 'const COR = 0x8B5CF6;'],
+  ['visual novo', /function painel\(titulo, texto\) \{[\s\S]*?\.setTimestamp\(\);\s*\}/, () => `function painel(titulo, texto) {
+  const icone = bot.user?.displayAvatarURL();
+  return new EmbedBuilder()
+    .setColor(COR)
+    .setAuthor({ name: 'SHADOW X', iconURL: icone })
+    .setTitle(titulo)
+    .setDescription(('▬▬▬▬▬▬▬▬▬▬▬▬▬▬\\n' + texto).slice(0, 4096))
+    .setFooter({ text: 'SHADOW X • Sistema oficial', iconURL: icone })
+    .setTimestamp();
+}`],
+  ['intent de segurança', /GatewayIntentBits\.MessageContent/, '$&,\n    GatewayIntentBits.GuildModeration'],
+  ['ligar segurança', /await automacoes\.iniciar\(bot\);/, "$&\n    require('./seguranca')(bot);"],
 ]);
 
 ajustar('automacoes.js', [
@@ -36,8 +49,19 @@ ajustar('automacoes.js', [
   ['tempo de resposta', /const comandoNome = i\.commandName;/, '$&\n  await i.deferReply({ flags: MessageFlags.Ephemeral });'],
   ['backup', /return i\.reply\(\{(\s*embeds: \[\s*embed\()/, 'return i.editReply({$1'],
   ['backup privado', /files: \[anexo\],\s*flags: MessageFlags\.Ephemeral/, 'files: [anexo]'],
+  ['cor roxa', /const COR = 0xFFFFFF;/, 'const COR = 0x8B5CF6;'],
+  ['salvar em arquivo', /const conteudo =\s*'SHADOW_AUTOMACOES:' \+ JSON\.stringify\(dados\);/, "const arquivo = { content: 'SHADOW_AUTOMACOES:', files: [{ attachment: Buffer.from(JSON.stringify(dados)), name: 'dados.json' }] };"],
+  ['editar arquivo', /registro\.edit\(\{ content: conteudo \}\)/, 'registro.edit({ ...arquivo, attachments: [] })'],
+  ['enviar arquivo', /canal\.send\(\{ content: conteudo \}\)/, 'canal.send(arquivo)'],
+  ['ler arquivo', /const dados = JSON\.parse\(\s*registro\.content\.slice\('SHADOW_AUTOMACOES:'\.length\)\s*\);/, "const anexo = registro.attachments.first();\n      const dados = JSON.parse(anexo ? await (await fetch(anexo.url)).text() : registro.content.slice(18));"],
+  ['limite por pessoa', /if \(lista\.length >= MAX_TAREFAS\) \{/, "if (['timer', 'lembrete'].includes(dados.tipo) && lista.filter(t => t.usuarioId === dados.usuarioId && ['timer', 'lembrete'].includes(t.tipo)).length >= 5) throw new Error('Limite de 5 por pessoa.');\n  $&"],
+]);
+
+ajustar('designer.js', [
+  ['cor roxa', /const COR = 0xFFFFFF;/, 'const COR = 0x8B5CF6;'],
 ]);
 
 ajustar('extras.js', [
+  ['cor roxa', /const COR = 0xFFFFFF;/, 'const COR = 0x8B5CF6;'],
   ['status duplicado', /setInterval\(\(\) => \{\s*if \(!cliente\.user\)[\s\S]*?\}, 30000\);/, ''],
 ]);
