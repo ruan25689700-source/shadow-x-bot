@@ -43,6 +43,9 @@ $&`],
   ['ligar segurança', /await automacoes\.iniciar\(bot\);/, "$&\n    require('./seguranca')(bot);"],
   ['comando vitrine', /\.\.\.automacoes\.comandos/g, "...automacoes.comandos, ...require('./vitrine').comandos"],
   ['rota vitrine', /if \(!i\.inGuild\(\)\) return;/, "$&\n  if (require('./vitrine').eh(i)) return require('./vitrine').tratar(i);"],
+  ['comando sorteio', /\.\.\.require\('\.\/vitrine'\)\.comandos/g, "$&, ...require('./premium').comandos"],
+  ['rota ticket e sorteio', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./premium').eh(i)) return require('./premium').tratar(i);"],
+  ['ligar sorteios', /require\('\.\/seguranca'\)\(bot\);/, "$&\n    require('./premium').iniciar(bot);"],
 ]);
 
 ajustar('automacoes.js', [
