@@ -47,6 +47,9 @@ $&`],
   ['rota ticket e sorteio', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./premium').eh(i)) return require('./premium').tratar(i);"],
   ['ligar sorteios', /require\('\.\/seguranca'\)\(bot\);/, "$&\n    require('./premium').iniciar(bot);"],
   ['site de imagens', /app\.get\('\/', \(req, res\) =>/, "require('./imagens')(app, express);\n\n$&"],
+  ['comando resposta', /\.\.\.require\('\.\/premium'\)\.comandos/g, "$&, ...require('./suporte').comandos"],
+  ['rota suporte', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./suporte').eh(i)) return require('./suporte').tratar(i);"],
+  ['confirmar compra', /`fechar:\$\{cargo\.id\}/g, () => '`sp:fechar:${cargo.id}'],
 ]);
 
 ajustar('automacoes.js', [
