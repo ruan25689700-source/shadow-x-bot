@@ -62,6 +62,25 @@ ajustar('designer.js', [
 ]);
 
 ajustar('extras.js', [
+  ['fonte do clima', /async function clima\(i\) \{[\s\S]*?\n\}\n/, () => `async function clima(i) {
+  const cidade = i.options.getString('cidade').trim().slice(0, 100);
+  const bruto = await json('https://wttr.in/' + encodeURIComponent(cidade) + '?format=j1');
+  const dados = bruto.data || bruto;
+  const atual = dados.current_condition?.[0];
+  if (!atual) return i.editReply('Não encontrei o clima dessa cidade.');
+  const area = dados.nearest_area?.[0];
+  const local = [area?.areaName?.[0]?.value, area?.country?.[0]?.value].filter(Boolean).join(', ');
+  const embed = cartao('🌦️ CLIMA: ' + cidade, [
+    '📍 **Estação próxima:** ' + (local || cidade),
+    '',
+    '🌡️ **Temperatura:** ' + atual.temp_C + ' °C',
+    '🤔 **Sensação:** ' + atual.FeelsLikeC + ' °C',
+    '💧 **Umidade:** ' + atual.humidity + '%',
+    '🍃 **Vento:** ' + atual.windspeedKmph + ' km/h',
+  ].join('\\n')).setFooter({ text: 'Dados: wttr.in' });
+  return i.editReply({ embeds: [embed] });
+}
+`],
   ['cor roxa', /const COR = 0xFFFFFF;/, 'const COR = 0x8B5CF6;'],
   ['status duplicado', /setInterval\(\(\) => \{\s*if \(!cliente\.user\)[\s\S]*?\}, 30000\);/, ''],
 ]);
