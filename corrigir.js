@@ -46,6 +46,7 @@ $&`],
   ['comando sorteio', /\.\.\.require\('\.\/vitrine'\)\.comandos/g, "$&, ...require('./premium').comandos"],
   ['rota ticket e sorteio', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./premium').eh(i)) return require('./premium').tratar(i);"],
   ['ligar sorteios', /require\('\.\/seguranca'\)\(bot\);/, "$&\n    require('./premium').iniciar(bot);"],
+  ['site de imagens', /app\.get\('\/', \(req, res\) =>/, "require('./imagens')(app, express);\n\n$&"],
 ]);
 
 ajustar('automacoes.js', [
