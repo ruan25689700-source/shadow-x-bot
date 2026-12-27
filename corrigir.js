@@ -41,6 +41,8 @@ $&`],
 }`],
   ['intent de segurança', /GatewayIntentBits\.MessageContent/, '$&,\n    GatewayIntentBits.GuildModeration'],
   ['ligar segurança', /await automacoes\.iniciar\(bot\);/, "$&\n    require('./seguranca')(bot);"],
+  ['comando vitrine', /\.\.\.automacoes\.comandos/g, "...automacoes.comandos, ...require('./vitrine').comandos"],
+  ['rota vitrine', /if \(!i\.inGuild\(\)\) return;/, "$&\n  if (require('./vitrine').eh(i)) return require('./vitrine').tratar(i);"],
 ]);
 
 ajustar('automacoes.js', [
