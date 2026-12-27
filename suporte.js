@@ -1,5 +1,5 @@
 // SHADOW X: suporte com motivo, FAQ, assumir, confirmação e respostas prontas
-const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ChannelType, PermissionFlagsBits: P, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, UserSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ChannelType, PermissionFlagsBits: P, MessageFlags } = require('discord.js');
 
 // Edite os textos abaixo do seu jeito
 const FAQ = '**Perguntas frequentes**\n\n💳 **Como pago?** A equipe informa dentro do ticket.\n🔑 **Sem acesso ao que comprei?** Abra um ticket em "Compra".\n⏳ **Quanto demora?** Respondemos assim que possível.\n🔒 **Precisa de senha?** Nunca. Não envie senhas nem tokens.';
@@ -16,6 +16,25 @@ const privado = { flags: MessageFlags.Ephemeral };
 const linha = (...c) => new ActionRowBuilder().addComponents(...c);
 const botao = (id, texto, estilo) => new ButtonBuilder().setCustomId(id).setLabel(texto).setStyle(estilo);
 const daEquipe = (i, cargoId) => i.member.roles.cache.has(cargoId) || i.memberPermissions.has(P.Administrator);
+
+const PRIORIDADES = { urgente: '🔴 Urgente', normal: '🟡 Normal', resolvido: '🟢 Resolvido' };
+const chamados = new Map();
+
+const botoes = (cargoId, donoId) => [
+  linha(
+    botao(`sp:assumir:${cargoId}:${donoId}`, '🙋 Assumir', ButtonStyle.Success),
+    botao(`sp:prio:${cargoId}`, '🚦 Prioridade', ButtonStyle.Primary),
+    botao(`sp:resp:${cargoId}`, '💬 Respostas', ButtonStyle.Primary),
+  ),
+  linha(
+    botao(`sp:add:${cargoId}`, '➕ Adicionar', ButtonStyle.Secondary),
+    botao(`sp:chamar:${cargoId}:${donoId}`, '🔔 Chamar cliente', ButtonStyle.Secondary),
+    botao(`sp:fechar:${cargoId}:${donoId}`, '🔒 Fechar', ButtonStyle.Danger),
+  ),
+];
+const escolher = (i, texto, menu) => i.reply({ content: texto, components: [linha(menu)], ...privado });
+const lista = (id, opcoes) => new StringSelectMenuBuilder().setCustomId(id)
+  .addOptions(Object.entries(opcoes).map(([value, label]) => ({ value, label })));
 
 const comandos = [new SlashCommandBuilder()
   .setName('resposta').setDescription('Envia uma resposta pronta no ticket')
@@ -50,7 +69,7 @@ async function criarTicket(i, cargoId, motivo) {
   await canal.send({
     content: `${i.user} <@&${cargoId}>`,
     embeds: [embed],
-    components: [linha(botao(`sp:assumir:${cargoId}`, '🙋 Assumir', ButtonStyle.Success), botao(`sp:fechar:${cargoId}:${i.user.id}`, '🔒 Fechar ticket', ButtonStyle.Danger))],
+    components: botoes(cargoId, i.user.id),
     allowedMentions: { users: [i.user.id], roles: [cargoId] },
   });
   return i.editReply(`✅ Ticket criado: ${canal}`);
@@ -79,13 +98,41 @@ async function agir(i) {
     return i.showModal(new ModalBuilder().setCustomId(`sp:form:${cargoId}:${motivo}`).setTitle('Abrir ticket').addComponents(linha(campo)));
   }
   if (acao === 'form') return criarTicket(i, cargoId, extra);
+  if (acao !== 'fechar') {
+    if (!daEquipe(i, cargoId)) return i.reply({ content: 'Só a equipe pode usar este botão.', ...privado });
+  }
   if (acao === 'assumir') {
-    if (!daEquipe(i, cargoId)) return i.reply({ content: 'Só a equipe pode assumir.', ...privado });
-    const [assumir, fechar] = i.message.components[0].components;
+    if (i.message.embeds[0].fields?.some((f) => f.name === 'Atendido por')) return i.reply({ content: 'Esse ticket já foi assumido.', ...privado });
+    const linhas = i.message.components.map((l) => linha(...l.components.map((c) =>
+      ButtonBuilder.from(c).setDisabled(c.customId === i.customId))));
     return i.update({
       embeds: [EmbedBuilder.from(i.message.embeds[0]).addFields({ name: 'Atendido por', value: `${i.user}` })],
-      components: [linha(ButtonBuilder.from(assumir).setDisabled(true), ButtonBuilder.from(fechar))],
+      components: linhas,
     });
+  }
+  if (acao === 'prio') return escolher(i, 'Qual a prioridade?', lista(`sp:priosel:${cargoId}`, PRIORIDADES));
+  if (acao === 'resp') {
+    const nomes = { ola: '👋 Saudação', pagamento: '💳 Pagamento', print: '📸 Pedir print', aguarde: '⏳ Aguarde', fim: '✅ Finalizar' };
+    return escolher(i, 'Qual resposta enviar?', lista(`sp:respsel:${cargoId}`, nomes));
+  }
+  if (acao === 'add') return escolher(i, 'Quem entra no ticket?', new UserSelectMenuBuilder().setCustomId(`sp:addsel:${cargoId}`));
+  if (acao === 'priosel') {
+    await i.channel.send(`🚦 Prioridade: **${PRIORIDADES[i.values[0]]}** (por ${i.user.username})`);
+    return i.update({ content: '✅ Feito.', components: [] });
+  }
+  if (acao === 'respsel') {
+    await i.channel.send({ content: RESPOSTAS[i.values[0]], allowedMentions: { parse: [] } });
+    return i.update({ content: '✅ Enviada.', components: [] });
+  }
+  if (acao === 'addsel') {
+    await i.channel.permissionOverwrites.edit(i.values[0], { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true });
+    await i.channel.send({ content: `➕ <@${i.values[0]}> foi adicionado ao ticket.`, allowedMentions: { users: [i.values[0]] } });
+    return i.update({ content: '✅ Adicionado.', components: [] });
+  }
+  if (acao === 'chamar') {
+    if (Date.now() - (chamados.get(i.channel.id) || 0) < 5 * 60000) return i.reply({ content: 'Espere 5 minutos para chamar de novo.', ...privado });
+    chamados.set(i.channel.id, Date.now());
+    return i.reply({ content: `🔔 <@${extra}>, a equipe está te esperando!`, allowedMentions: { users: [extra] } });
   }
   if (acao === 'fechar') {
     if (i.user.id !== extra && !daEquipe(i, cargoId)) return i.reply({ content: 'Você não pode fechar este ticket.', ...privado });
@@ -102,4 +149,4 @@ async function tratar(i) {
   }
 }
 
-module.exports = { comandos, eh, tratar };
+module.exports = { comandos, eh, tratar, botoes };
