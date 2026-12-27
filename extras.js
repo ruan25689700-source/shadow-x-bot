@@ -2,1404 +2,630 @@
 'use strict';
 
 // ======================================================
-// SHADOW X — SISTEMA PRINCIPAL + PAINEL WEB
-// Discord.js v14 | Node.js
+// SHADOW X — COMANDOS EXTRAS
 // ======================================================
 
-const express = require('express');
+const { randomInt } = require('crypto');
 
 const {
-  Client,
-  GatewayIntentBits,
-  Events,
+  SlashCommandBuilder: Cmd,
   EmbedBuilder,
   ChannelType,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  SlashCommandBuilder,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle,
   PermissionFlagsBits: P,
   MessageFlags
 } = require('discord.js');
 
-const extras = require('./extras');
-const designer = require('./designer');
-
-const { TOKEN, SENHA } = process.env;
-
-if (!TOKEN || !SENHA) {
-  console.error('ERRO: configure TOKEN e SENHA nas variáveis do Render.');
-  process.exit(1);
-}
+// ======================================================
+// CONFIGURAÇÕES
+// ======================================================
 
 const COR = 0xFFFFFF;
-const PRETO = 0x111111;
 
-const config = {
-  canal: '',
-  autocargo: '',
-  dormindo: false,
-  antiraid: true,
-  antispam: true,
-  titulo: '🖤 Bem-vindo(a) à SHADOW X 🖤',
-  texto:
-    '✨ Olá, {membro}! Que bom ter você aqui.\n\n' +
-    '📜 **Leia as regras**\n' +
-    '💬 **Se apresente**\n' +
-    '🤝 **Respeite todos**\n' +
-    '🔥 **Aproveite!**\n\n' +
-    '> *Nas sombras, a gente cresce junto.* 🌑'
-};
+const comandos = [];
+const nomes = new Set();
 
-const bot = new Client({
-  intents: [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent
-  ]
-});
+const cronometros = new Map();
+
+let intervalosIniciados = false;
 
 // ======================================================
-// ARMAZENAMENTO DAS CONFIGURAÇÕES
+// EMBEDS
 // ======================================================
 
-let memoria = null;
-let guildPrincipalId = null;
-
-async function carregar() {
-  const guild = bot.guilds.cache.first();
-
-  if (!guild) {
-    console.log('O bot ainda não está em nenhum servidor.');
-    return;
-  }
-
-  guildPrincipalId = guild.id;
-
-  let canal = guild.channels.cache.find(
-    c => c.name === 'shadow-config' &&
-    c.type === ChannelType.GuildText
-  );
-
-  if (!canal) {
-    canal = await guild.channels.create({
-      name: 'shadow-config',
-      type: ChannelType.GuildText,
-      permissionOverwrites: [
-        {
-          id: guild.id,
-          deny: [P.ViewChannel]
-        },
-        {
-          id: bot.user.id,
-          allow: [
-            P.ViewChannel,
-            P.SendMessages,
-            P.ReadMessageHistory,
-            P.ManageMessages
-          ]
-        }
-      ]
-    });
-  }
-
-  const antigas = await canal.messages.fetch({ limit: 50 });
-
-  memoria = antigas.find(
-    m => m.author.id === bot.user.id &&
-    m.content.startsWith('{')
-  );
-
-  if (memoria) {
-    try {
-      const salvas = JSON.parse(memoria.content);
-      Object.assign(config, salvas);
-    } catch (e) {
-      console.error('Configuração inválida:', e.message);
-    }
-  } else {
-    memoria = await canal.send(JSON.stringify(config));
-  }
-
-  console.log('Configurações carregadas.');
-}
-
-async function salvar() {
-  if (!memoria) throw new Error('Armazenamento ainda não carregado.');
-
-  await memoria.edit(JSON.stringify(config));
-}
-
-function status() {
-  if (!bot.user) return;
-
-  bot.user.setPresence({
-    status: config.dormindo ? 'invisible' : 'online'
-  });
-}
-
-// ======================================================
-// COMPONENTES VISUAIS
-// ======================================================
-
-function botao(id, rotulo, estilo = ButtonStyle.Secondary) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(id)
-      .setLabel(rotulo)
-      .setStyle(estilo)
-  );
-}
-
-function painel(titulo, texto) {
-  return new EmbedBuilder()
+const cartao = (titulo, texto) =>
+  new EmbedBuilder()
     .setColor(COR)
     .setTitle(titulo)
     .setDescription(texto)
-    .setFooter({ text: 'SHADOW X • Sistema oficial' })
+    .setFooter({
+      text: 'SHADOW X • Sistema inteligente'
+    })
     .setTimestamp();
-}
 
-function admin(nome, descricao) {
-  return new SlashCommandBuilder()
+// ======================================================
+// CONSTRUTORES
+// ======================================================
+
+const novo = (nome, descricao, admin = false) => {
+  const c = new Cmd()
     .setName(nome)
-    .setDescription(descricao)
-    .setDefaultMemberPermissions(P.Administrator);
-}
+    .setDescription(descricao);
 
-// ======================================================
-// COMANDOS PRINCIPAIS
-// ======================================================
-
-const comandos = [
-  admin('dormir', 'Coloca o bot em modo de descanso'),
-  admin('acordar', 'Acorda o bot'),
-
-  admin('autocargo', 'Define o cargo automático')
-    .addRoleOption(o =>
-      o.setName('cargo')
-        .setDescription('Cargo para novos membros')
-        .setRequired(true)
-    ),
-
-  admin('verificacao', 'Cria um painel de verificação')
-    .addRoleOption(o =>
-      o.setName('cargo')
-        .setDescription('Cargo de membro verificado')
-        .setRequired(true)
-    ),
-
-  admin('loja', 'Cria um painel de compras')
-    .addRoleOption(o =>
-      o.setName('equipe')
-        .setDescription('Cargo da equipe de atendimento')
-        .setRequired(true)
-    ),
-
-  admin('suporte', 'Cria um painel de suporte')
-    .addRoleOption(o =>
-      o.setName('equipe')
-        .setDescription('Cargo da equipe de suporte')
-        .setRequired(true)
-    ),
-
-  admin('enviar', 'Cria uma mensagem personalizada')
-    .addChannelOption(o =>
-      o.setName('canal')
-        .setDescription('Canal de destino')
-        .addChannelTypes(
-          ChannelType.GuildText,
-          ChannelType.GuildAnnouncement
-        )
-    ),
-
-  admin('lock', 'Tranca o canal atual'),
-  admin('unlock', 'Libera o canal atual'),
-
-  admin('lento', 'Configura o modo lento')
-    .addIntegerOption(o =>
-      o.setName('segundos')
-        .setDescription('0 para desativar')
-        .setMinValue(0)
-        .setMaxValue(21600)
-        .setRequired(true)
-    ),
-
-  ...['antiraid', 'antispam'].map(nome =>
-    admin(nome, `Ativa ou desativa o ${nome}`)
-      .addBooleanOption(o =>
-        o.setName('ligado')
-          .setDescription('Ativar?')
-          .setRequired(true)
-      )
-  ),
-
-  admin('desbanir', 'Remove um banimento')
-    .addStringOption(o =>
-      o.setName('id')
-        .setDescription('ID da pessoa')
-        .setRequired(true)
-    ),
-
-  admin('ajuda', 'Mostra todos os comandos'),
-  admin('status', 'Mostra o estado do sistema'),
-
-  admin('limpar', 'Apaga mensagens recentes')
-    .addIntegerOption(o =>
-      o.setName('quantidade')
-        .setDescription('Quantidade de mensagens')
-        .setMinValue(1)
-        .setMaxValue(100)
-        .setRequired(true)
-    ),
-
-  ...['expulsar', 'banir', 'castigo'].map(nome =>
-    admin(nome, `Aplica a ação: ${nome}`)
-      .addUserOption(o =>
-        o.setName('membro')
-          .setDescription('Membro')
-          .setRequired(true)
-      )
-  )
-].map(c => c.toJSON());
-
-// ======================================================
-// INICIALIZAÇÃO
-// ======================================================
-
-bot.once(Events.ClientReady, async () => {
-  console.log(`SHADOW X conectado como ${bot.user.tag}`);
-
-  try {
-    await carregar();
-
-    for (const guild of bot.guilds.cache.values()) {
-      await guild.commands.set([
-        ...comandos,
-        ...extras.comandos,
-        ...designer.comandos
-      ]);
-    }
-
-    status();
-
-    await extras.iniciar(bot);
-
-    console.log('Comandos registrados.');
-    console.log('Sistema SHADOW X iniciado.');
-  } catch (e) {
-    console.error('Erro na inicialização:', e);
-  }
-});
-
-// Registra comandos em servidores adicionados posteriormente.
-bot.on(Events.GuildCreate, async guild => {
-  try {
-    await guild.commands.set([
-      ...comandos,
-      ...extras.comandos,
-      ...designer.comandos
-    ]);
-
-    console.log(`Comandos registrados em ${guild.name}.`);
-  } catch (e) {
-    console.error('Erro ao registrar comandos:', e.message);
-  }
-});
-
-// ======================================================
-// LOGS
-// ======================================================
-
-async function log(guild, texto) {
-  const canal = guild.channels.cache.find(
-    c => c.name.toLowerCase().includes('logs') &&
-    c.isTextBased()
-  );
-
-  if (!canal) return;
-
-  await canal.send({
-    embeds: [painel('📋 Registro do servidor', texto)],
-    allowedMentions: { parse: [] }
-  }).catch(() => {});
-}
-
-// ======================================================
-// ANTI-SPAM
-// ======================================================
-
-const mensagens = new Map();
-const punicoesSpam = new Map();
-
-bot.on(Events.MessageCreate, async m => {
-  if (
-    !m.guild ||
-    !m.member ||
-    m.author.bot ||
-    config.dormindo ||
-    !config.antispam
-  ) return;
-
-  if (
-    m.member.permissions.has(P.Administrator) ||
-    m.member.permissions.has(P.ManageMessages)
-  ) return;
-
-  const agora = Date.now();
-  const chave = `${m.guild.id}:${m.author.id}`;
-
-  if ((punicoesSpam.get(chave) || 0) > agora) return;
-
-  const recentes = (mensagens.get(chave) || [])
-    .filter(t => agora - t < 5000);
-
-  recentes.push(agora);
-  mensagens.set(chave, recentes);
-
-  if (recentes.length < 6) return;
-
-  mensagens.delete(chave);
-  punicoesSpam.set(chave, agora + 5 * 60 * 1000);
-
-  try {
-    await m.member.timeout(5 * 60 * 1000, 'Anti-spam SHADOW X');
-
-    await log(
-      m.guild,
-      `🚫 ${m.author} recebeu 5 minutos de timeout por spam.`
-    );
-  } catch (e) {
-    console.error('Erro no anti-spam:', e.message);
-  }
-});
-
-// Limpeza de memória do anti-spam.
-setInterval(() => {
-  const agora = Date.now();
-
-  for (const [chave, tempo] of punicoesSpam) {
-    if (tempo <= agora) punicoesSpam.delete(chave);
+  if (admin) {
+    c.setDefaultMemberPermissions(P.Administrator);
   }
 
-  for (const [chave, lista] of mensagens) {
-    const recentes = lista.filter(t => agora - t < 5000);
+  comandos.push(c);
 
-    if (recentes.length) mensagens.set(chave, recentes);
-    else mensagens.delete(chave);
-  }
-}, 60000);
-
-// ======================================================
-// ANTI-RAID E BOAS-VINDAS
-// ======================================================
-
-const entradas = new Map();
-const raidAte = new Map();
-
-bot.on(Events.GuildMemberAdd, async membro => {
-  if (config.dormindo) return;
-
-  const guildId = membro.guild.id;
-
-  if (config.antiraid) {
-    const agora = Date.now();
-
-    const recentes = (entradas.get(guildId) || [])
-      .filter(t => agora - t < 20000);
-
-    recentes.push(agora);
-    entradas.set(guildId, recentes);
-
-    if (recentes.length >= 5) {
-      raidAte.set(guildId, agora + 5 * 60 * 1000);
-    }
-
-    if ((raidAte.get(guildId) || 0) > agora) {
-      await membro.timeout(
-        10 * 60 * 1000,
-        'Proteção anti-raid SHADOW X'
-      ).catch(e => console.error('Anti-raid:', e.message));
-
-      await log(
-        membro.guild,
-        `🚨 Possível raid: ${membro} recebeu timeout preventivo.`
-      );
-
-      return;
-    }
-  }
-
-  if (config.autocargo) {
-    const cargo = membro.guild.roles.cache.get(config.autocargo);
-
-    if (cargo && !cargo.managed) {
-      await membro.roles.add(cargo).catch(e => {
-        console.error('Erro no autocargo:', e.message);
-      });
-    }
-  }
-
-  const canal = membro.guild.channels.cache.get(config.canal);
-
-  if (!canal || !canal.isTextBased()) return;
-
-  const embed = painel(
-    config.titulo,
-    config.texto.replaceAll('{membro}', `${membro}`)
-  ).setThumbnail(membro.user.displayAvatarURL());
-
-  await canal.send({
-    embeds: [embed],
-    allowedMentions: {
-      users: [membro.id]
-    }
-  }).catch(e => console.error('Boas-vindas:', e.message));
-});
-
-// ======================================================
-// MODAIS
-// ======================================================
-
-const FORMULARIOS = ['loja', 'suporte', 'enviar'];
-
-const PADRAO = {
-  loja: [
-    '🛒 Loja SHADOW X',
-    '💎 **Quer comprar algo?**\n\n' +
-    '1️⃣ Toque no botão abaixo\n' +
-    '2️⃣ Diga o que você procura\n' +
-    '3️⃣ Aguarde nossa equipe\n\n' +
-    '> Atendimento privado e organizado. 🖤'
-  ],
-
-  suporte: [
-    '🎧 Suporte SHADOW X',
-    '🆘 **Precisa de ajuda?**\n\n' +
-    'Abra um ticket e explique seu problema.\n\n' +
-    '> Nossa equipe responderá assim que possível. 🖤'
-  ],
-
-  enviar: [
-    '📢 SHADOW X',
-    'Escreva sua mensagem.'
-  ]
+  return c;
 };
 
-function formulario(tipo, alvo) {
-  const [titulo, texto] = PADRAO[tipo];
+const inteiro = (nome, descricao) => o =>
+  o.setName(nome)
+    .setDescription(descricao)
+    .setRequired(true);
 
-  const campo = (
-    id,
-    rotulo,
-    estilo,
-    valor,
-    obrigatorio,
-    maximo
-  ) => {
-    const input = new TextInputBuilder()
-      .setCustomId(id)
-      .setLabel(rotulo)
-      .setStyle(estilo)
-      .setRequired(obrigatorio)
-      .setMaxLength(maximo);
+const opcionalInteiro = (nome, descricao, minimo, maximo) => o =>
+  o.setName(nome)
+    .setDescription(descricao)
+    .setMinValue(minimo)
+    .setMaxValue(maximo)
+    .setRequired(false);
 
-    if (valor) input.setValue(valor);
+// ======================================================
+// LISTA DE COMANDOS
+// ======================================================
 
-    return new ActionRowBuilder().addComponents(input);
-  };
+novo('banner', 'Mostra o banner de alguém.')
+  .addUserOption(o =>
+    o.setName('pessoa')
+      .setDescription('Pessoa que deseja consultar')
+      .setRequired(false)
+  );
 
-  return new ModalBuilder()
-    .setCustomId(`m:${tipo}:${alvo}`)
-    .setTitle('SHADOW X • Editor de mensagens')
-    .addComponents(
-      campo('titulo', 'Título', TextInputStyle.Short, titulo, true, 256),
-      campo('texto', 'Mensagem', TextInputStyle.Paragraph, texto, true, 4000),
-      campo('imagem', 'URL da imagem (opcional)', TextInputStyle.Short, '', false, 500)
-    );
+novo('clima', 'Consulta o clima de uma cidade.')
+  .addStringOption(inteiro('cidade', 'Nome da cidade'));
+
+novo('moeda', 'Converte valores entre moedas.')
+  .addNumberOption(o =>
+    o.setName('valor')
+      .setDescription('Valor que deseja converter')
+      .setMinValue(0.01)
+      .setMaxValue(1000000000)
+      .setRequired(true)
+  )
+  .addStringOption(inteiro('de', 'Moeda de origem. Ex.: USD'))
+  .addStringOption(inteiro('para', 'Moeda de destino. Ex.: BRL'));
+
+novo('sortear', 'Sorteia um número aleatório.')
+  .addIntegerOption(inteiro('minimo', 'Número mínimo'))
+  .addIntegerOption(inteiro('maximo', 'Número máximo'));
+
+novo('senha', 'Gera uma senha aleatória privada.')
+  .addIntegerOption(opcionalInteiro('tamanho', 'Tamanho de 8 a 64 caracteres', 8, 64));
+
+novo('cronometro', 'Inicia ou para seu cronômetro.');
+
+novo('contador', 'Cria um contador de membros.')
+  .setDefaultMemberPermissions(P.Administrator);
+
+// ======================================================
+// REGISTRO
+// ======================================================
+
+for (const c of comandos) {
+  const json = c.toJSON();
+  nomes.add(json.name);
+}
+
+const comandosJSON = comandos.map(c => c.toJSON());
+
+// ======================================================
+// REQUISIÇÕES HTTP
+// ======================================================
+
+async function json(url) {
+  const resposta = await fetch(url, {
+    signal: AbortSignal.timeout(10000),
+    headers: {
+      'User-Agent': 'SHADOW-X-Discord-Bot/2.0'
+    }
+  });
+
+  if (!resposta.ok) {
+    throw new Error(`Serviço respondeu ${resposta.status}.`);
+  }
+
+  return resposta.json();
 }
 
 // ======================================================
-// RESPOSTAS DE INTERAÇÃO
+// AUXILIARES
 // ======================================================
 
-async function responder(i, content) {
-  if (i.deferred || i.replied) {
-    return i.editReply({ content });
+function moedaValida(valor) {
+  return /^[A-Z]{3}$/.test(valor);
+}
+
+function formatarNumero(valor) {
+  return Number(valor).toLocaleString('pt-BR', {
+    maximumFractionDigits: 2
+  });
+}
+
+function duracaoCronometro(ms) {
+  const total = Math.floor(ms / 1000);
+
+  const horas = Math.floor(total / 3600);
+  const minutos = Math.floor((total % 3600) / 60);
+  const segundos = total % 60;
+
+  return `${horas}h ${minutos}min ${segundos}s`;
+}
+
+function erroServico(e) {
+  console.error('Erro extras SHADOW X:', e.message);
+
+  if (
+    String(e.message).includes('fetch failed') ||
+    String(e.message).includes('timeout')
+  ) {
+    return 'O serviço demorou para responder. Tente novamente em alguns instantes.';
   }
 
-  return i.reply({
-    content,
-    flags: MessageFlags.Ephemeral
+  return 'Não consegui concluir essa operação. Tente novamente.';
+}
+
+// ======================================================
+// COMANDO BANNER
+// ======================================================
+
+async function banner(i) {
+  const pessoa = i.options.getUser('pessoa') || i.user;
+
+  const usuario = await pessoa.fetch(true);
+
+  const url = usuario.bannerURL({
+    size: 1024,
+    extension: 'png'
+  });
+
+  if (!url) {
+    return i.editReply(
+      'Essa pessoa ainda não possui um banner personalizado.'
+    );
+  }
+
+  const embed = cartao(
+    '🖼️ BANNER DO USUÁRIO',
+    `**Usuário:** ${usuario}\n` +
+    `**Nome:** ${usuario.username}`
+  )
+    .setImage(url);
+
+  return i.editReply({
+    embeds: [embed]
   });
 }
 
 // ======================================================
-// COMANDOS PRINCIPAIS
+// COMANDO CLIMA
+// ======================================================
+
+async function clima(i) {
+  const cidade = i.options.getString('cidade').trim();
+
+  if (cidade.length < 2 || cidade.length > 100) {
+    return i.editReply('Informe um nome de cidade válido.');
+  }
+
+  const busca = encodeURIComponent(cidade);
+
+  const geocoding = await json(
+    `https://geocoding-api.open-meteo.com/v1/search?name=${busca}&count=1&language=pt&format=json`
+  );
+
+  const lugar = geocoding.results?.[0];
+
+  if (!lugar) {
+    return i.editReply(
+      `Não encontrei a cidade **${cidade}**.`
+    );
+  }
+
+  const climaAtual = await json(
+    'https://api.open-meteo.com/v1/forecast' +
+    `?latitude=${lugar.latitude}` +
+    `&longitude=${lugar.longitude}` +
+    '&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m' +
+    '&timezone=auto'
+  );
+
+  const atual = climaAtual.current;
+
+  if (!atual) {
+    return i.editReply(
+      'Não foi possível obter as condições climáticas.'
+    );
+  }
+
+  const embed = cartao(
+    `🌦️ CLIMA — ${lugar.name}`,
+    [
+      `📍 **Local:** ${lugar.name}, ${lugar.country}`,
+      '',
+      `🌡️ **Temperatura:** ${atual.temperature_2m} °C`,
+      `🤔 **Sensação térmica:** ${atual.apparent_temperature} °C`,
+      `💧 **Umidade:** ${atual.relative_humidity_2m}%`,
+      `🍃 **Vento:** ${atual.wind_speed_10m} km/h`
+    ].join('\n')
+  )
+    .setFooter({
+      text: 'Dados meteorológicos: Open-Meteo'
+    });
+
+  return i.editReply({
+    embeds: [embed]
+  });
+}
+
+// ======================================================
+// COMANDO MOEDA
+// ======================================================
+
+async function converterMoeda(i) {
+  const valor = i.options.getNumber('valor');
+
+  const de = i.options.getString('de')
+    .trim()
+    .toUpperCase();
+
+  const para = i.options.getString('para')
+    .trim()
+    .toUpperCase();
+
+  if (!moedaValida(de) || !moedaValida(para)) {
+    return i.editReply(
+      'Use códigos de moedas válidos, como USD, BRL ou EUR.'
+    );
+  }
+
+  if (!Number.isFinite(valor) || valor <= 0) {
+    return i.editReply('Informe um valor positivo.');
+  }
+
+  const dados = await json(
+    `https://open.er-api.com/v6/latest/${de}`
+  );
+
+  if (dados.result !== 'success') {
+    return i.editReply(
+      'Não foi possível consultar essa moeda.'
+    );
+  }
+
+  const taxa = dados.rates?.[para];
+
+  if (!Number.isFinite(taxa)) {
+    return i.editReply(
+      `Não encontrei a moeda **${para}**.`
+    );
+  }
+
+  const convertido = valor * taxa;
+
+  const embed = cartao(
+    '💱 CONVERSOR DE MOEDAS',
+    [
+      `**Valor original:** ${formatarNumero(valor)} ${de}`,
+      '',
+      `**Valor convertido:** ${formatarNumero(convertido)} ${para}`,
+      '',
+      `**Taxa utilizada:** ${taxa}`,
+      '',
+      `🕒 Consulta: ${new Date().toLocaleString('pt-BR')}`
+    ].join('\n')
+  )
+    .setFooter({
+      text: 'Cotação informativa • ExchangeRate API'
+    });
+
+  return i.editReply({
+    embeds: [embed]
+  });
+}
+
+// ======================================================
+// COMANDO SORTEAR
+// ======================================================
+
+async function sortear(i) {
+  const minimo = i.options.getInteger('minimo');
+  const maximo = i.options.getInteger('maximo');
+
+  if (maximo < minimo) {
+    return i.editReply(
+      'O número máximo precisa ser maior ou igual ao mínimo.'
+    );
+  }
+
+  const intervalo = maximo - minimo;
+
+  if (
+    !Number.isSafeInteger(intervalo) ||
+    intervalo >= 2 ** 48
+  ) {
+    return i.editReply(
+      'Esse intervalo é muito grande. Escolha números menores.'
+    );
+  }
+
+  const resultado = randomInt(minimo, maximo + 1);
+
+  return i.editReply({
+    embeds: [
+      cartao(
+        '🎲 RESULTADO DO SORTEIO',
+        [
+          `**Mínimo:** ${minimo}`,
+          `**Máximo:** ${maximo}`,
+          '',
+          `🎯 **Número sorteado: ${resultado}**`
+        ].join('\n')
+      )
+    ]
+  });
+}
+
+// ======================================================
+// COMANDO SENHA
+// ======================================================
+
+async function gerarSenha(i) {
+  const tamanho = i.options.getInteger('tamanho') || 16;
+
+  const letras =
+    'abcdefghijkmnpqrstuvwxyz' +
+    'ABCDEFGHJKLMNPQRSTUVWXYZ' +
+    '23456789!@#$%&*?';
+
+  const senha = Array.from(
+    { length: tamanho },
+    () => letras[randomInt(letras.length)]
+  ).join('');
+
+  return i.editReply({
+    content:
+      `🔐 **SUA SENHA GERADA**\n\n` +
+      `\`\`\`\n${senha}\n\`\`\`\n` +
+      `Tamanho: ${tamanho} caracteres.\n` +
+      `Não compartilhe essa senha com ninguém.`,
+    allowedMentions: {
+      parse: []
+    }
+  });
+}
+
+// ======================================================
+// COMANDO CRONÔMETRO
+// ======================================================
+
+async function cronometro(i) {
+  const chave = `${i.guildId || 'privado'}:${i.user.id}`;
+
+  const inicio = cronometros.get(chave);
+
+  if (!inicio) {
+    cronometros.set(chave, Date.now());
+
+    return i.editReply({
+      embeds: [
+        cartao(
+          '⏱️ CRONÔMETRO INICIADO',
+          'Seu cronômetro começou!\n\n' +
+          'Use `/cronometro` novamente para finalizar.'
+        )
+      ]
+    });
+  }
+
+  cronometros.delete(chave);
+
+  const tempo = Date.now() - inicio;
+
+  return i.editReply({
+    embeds: [
+      cartao(
+        '⏹️ CRONÔMETRO FINALIZADO',
+        `⏱️ **Tempo registrado:** ${duracaoCronometro(tempo)}`
+      )
+    ]
+  });
+}
+
+// ======================================================
+// COMANDO CONTADOR
+// ======================================================
+
+async function contador(i) {
+  if (!i.guild) {
+    return i.editReply(
+      'Esse comando só pode ser usado dentro de um servidor.'
+    );
+  }
+
+  if (!i.memberPermissions?.has(P.Administrator)) {
+    return i.editReply(
+      'Apenas administradores podem criar o contador.'
+    );
+  }
+
+  const existente = i.guild.channels.cache.find(
+    x => x.name.startsWith('👥・membros-')
+  );
+
+  if (existente) {
+    return i.editReply(
+      `O contador já existe: ${existente}.`
+    );
+  }
+
+  const permissaoBot = i.guild.members.me;
+
+  if (
+    !permissaoBot?.permissions.has(P.ManageChannels)
+  ) {
+    return i.editReply(
+      'Preciso da permissão **Gerenciar canais** para criar o contador.'
+    );
+  }
+
+  const canal = await i.guild.channels.create({
+    name: `👥・membros-${i.guild.memberCount}`,
+    type: ChannelType.GuildVoice,
+    permissionOverwrites: [
+      {
+        id: i.guild.id,
+        allow: [P.ViewChannel],
+        deny: [P.Connect]
+      },
+      {
+        id: i.client.user.id,
+        allow: [
+          P.ViewChannel,
+          P.Connect,
+          P.ManageChannels
+        ]
+      }
+    ]
+  });
+
+  return i.editReply(
+    `✅ Contador criado com sucesso: ${canal}.`
+  );
+}
+
+// ======================================================
+// ROTEADOR DE COMANDOS
 // ======================================================
 
 async function tratar(i) {
-  const comando = i.isChatInputCommand()
-    ? i.commandName
-    : null;
+  const c = i.commandName;
 
-  const modal = i.isModalSubmit();
-  const botaoInteracao = i.isButton();
+  const privados = [
+    'senha',
+    'cronometro'
+  ];
 
-  const semPermissao =
-    (comando || modal) &&
-    !i.memberPermissions?.has(P.Administrator);
+  await i.deferReply(
+    privados.includes(c)
+      ? { flags: MessageFlags.Ephemeral }
+      : {}
+  );
 
-  if (semPermissao) {
-    return responder(i, '❌ Apenas administradores podem usar essa função.');
-  }
-
-  if (
-    FORMULARIOS.includes(comando) &&
-    !config.dormindo
-  ) {
-    const canalDestino = comando === 'enviar'
-      ? (i.options.getChannel('canal') || i.channel)
-      : null;
-
-    const equipe = comando !== 'enviar'
-      ? i.options.getRole('equipe')
-      : null;
-
-    const alvo = canalDestino?.id || equipe?.id;
-
-    if (!alvo) {
-      return responder(i, '❌ Não consegui identificar o destino.');
+  try {
+    if (c === 'banner') {
+      return await banner(i);
     }
 
-    return i.showModal(formulario(comando, alvo));
-  }
+    if (c === 'clima') {
+      return await clima(i);
+    }
 
-  if (!modal && !botaoInteracao) {
-    await i.deferReply({ flags: MessageFlags.Ephemeral });
-  }
+    if (c === 'moeda') {
+      return await converterMoeda(i);
+    }
 
-  if (config.dormindo && comando !== 'acordar') {
-    return responder(i, '😴 O SHADOW X está em modo de descanso.');
-  }
+    if (c === 'sortear') {
+      return await sortear(i);
+    }
 
-  // ---------------- DORMIR / ACORDAR ----------------
+    if (c === 'senha') {
+      return await gerarSenha(i);
+    }
 
-  if (comando === 'dormir' || comando === 'acordar') {
-    config.dormindo = comando === 'dormir';
+    if (c === 'cronometro') {
+      return await cronometro(i);
+    }
 
-    await salvar();
-    status();
+    if (c === 'contador') {
+      return await contador(i);
+    }
 
-    return responder(
-      config.dormindo
-        ? '😴 SHADOW X entrou em modo de descanso.'
-        : '☀️ SHADOW X voltou a funcionar.'
+    return i.editReply(
+      'Não reconheci esse comando.'
     );
-  }
 
-  // ---------------- AUTOCARGO ----------------
-
-  if (comando === 'autocargo') {
-    const cargo = i.options.getRole('cargo');
-
-    if (cargo.managed || cargo.position >= i.guild.members.me.roles.highest.position) {
-      return responder(i, '❌ Não consigo gerenciar esse cargo. Verifique a hierarquia.');
-    }
-
-    config.autocargo = cargo.id;
-    await salvar();
-
-    return responder(i, `✅ Cargo automático definido: ${cargo}.`);
-  }
-
-  // ---------------- VERIFICAÇÃO ----------------
-
-  if (comando === 'verificacao') {
-    const cargo = i.options.getRole('cargo');
-
-    if (
-      cargo.managed ||
-      cargo.position >= i.guild.members.me.roles.highest.position
-    ) {
-      return responder(i, '❌ O cargo está acima do meu cargo ou é gerenciado.');
-    }
-
-    await i.channel.send({
-      embeds: [
-        painel(
-          '🛡️ VERIFICAÇÃO SHADOW X',
-          'Clique no botão abaixo para receber acesso ao servidor.'
-        )
-      ],
-      components: [
-        botao(
-          `verificar:${cargo.id}`,
-          'Verificar',
-          ButtonStyle.Success
-        )
-      ]
-    });
-
-    return responder(i, '✅ Painel de verificação enviado.');
-  }
-
-  // ---------------- MODAL PUBLICAÇÃO ----------------
-
-  if (modal && i.customId.startsWith('m:')) {
-    const [, tipo, alvo] = i.customId.split(':');
-
-    if (!FORMULARIOS.includes(tipo)) {
-      return responder(i, '❌ Formulário inválido.');
-    }
-
-    const titulo = i.fields.getTextInputValue('titulo').trim();
-    const texto = i.fields.getTextInputValue('texto').trim();
-    const imagem = i.fields.getTextInputValue('imagem').trim();
-
-    if (!titulo || !texto) {
-      return responder(i, '❌ Título e mensagem são obrigatórios.');
-    }
-
-    const embed = painel(titulo, texto)
-      .setFooter({
-        text: i.guild.name,
-        iconURL: i.guild.iconURL() || undefined
-      });
-
-    if (imagem) {
-      try {
-        const url = new URL(imagem);
-
-        if (url.protocol !== 'https:') {
-          return responder(i, '❌ A imagem precisa usar HTTPS.');
-        }
-
-        embed.setImage(url.toString());
-      } catch {
-        return responder(i, '❌ URL da imagem inválida.');
-      }
-    }
-
-    if (tipo === 'enviar') {
-      const canal = i.guild.channels.cache.get(alvo);
-
-      if (!canal || !canal.isTextBased()) {
-        return responder(i, '❌ Canal de destino não encontrado.');
-      }
-
-      await canal.send({
-        embeds: [embed],
-        allowedMentions: { parse: [] }
-      });
-
-      return responder(i, `✅ Mensagem enviada em ${canal}.`);
-    }
-
-    const cargo = i.guild.roles.cache.get(alvo);
-
-    if (!cargo) {
-      return responder(i, '❌ O cargo da equipe não existe mais.');
-    }
-
-    const loja = tipo === 'loja';
-
-    await i.channel.send({
-      embeds: [embed],
-      components: [
-        botao(
-          `${loja ? 'ticket' : 'suporte'}:${cargo.id}`,
-          loja ? '🛒 Comprar' : '🎧 Abrir suporte',
-          ButtonStyle.Secondary
-        )
-      ]
-    });
-
-    return responder(i, '✅ Painel publicado.');
-  }
-
-  // ---------------- LOCK / UNLOCK ----------------
-
-  if (comando === 'lock' || comando === 'unlock') {
-    const trancar = comando === 'lock';
-
-    await i.channel.permissionOverwrites.edit(i.guild.id, {
-      SendMessages: trancar ? false : null
-    });
-
-    if (trancar) {
-      await i.channel.permissionOverwrites.edit(bot.user.id, {
-        ViewChannel: true,
-        SendMessages: true,
-        ReadMessageHistory: true
-      });
-    }
-
-    await i.channel.send({
-      embeds: [
-        painel(
-          trancar ? '🔒 CANAL BLOQUEADO' : '🔓 CANAL LIBERADO',
-          trancar
-            ? 'O canal foi temporariamente bloqueado pela equipe.'
-            : 'O canal está liberado novamente.'
-        )
-      ]
-    });
-
-    return responder(i, trancar ? '🔒 Canal trancado.' : '🔓 Canal liberado.');
-  }
-
-  // ---------------- MODO LENTO ----------------
-
-  if (comando === 'lento') {
-    const segundos = i.options.getInteger('segundos');
-
-    await i.channel.setRateLimitPerUser(segundos);
-
-    return responder(i, `🐢 Modo lento atualizado para ${segundos} segundos.`);
-  }
-
-  // ---------------- PROTEÇÕES ----------------
-
-  if (comando === 'antiraid' || comando === 'antispam') {
-    config[comando] = i.options.getBoolean('ligado');
-
-    if (comando === 'antiraid') {
-      raidAte.delete(i.guild.id);
-      entradas.delete(i.guild.id);
-    }
-
-    await salvar();
-
-    return responder(
-      `${comando}: ${config[comando] ? '✅ ligado' : '❌ desligado'}`
+  } catch (e) {
+    console.error(
+      `Erro no comando /${c}:`,
+      e
     );
+
+    return i.editReply(
+      erroServico(e)
+    ).catch(() => {});
   }
+}
 
-  // ---------------- DESBANIR ----------------
+// ======================================================
+// STATUS AUTOMÁTICO
+// ======================================================
 
-  if (comando === 'desbanir') {
-    const id = i.options.getString('id').trim();
+function iniciar(cliente) {
+  if (intervalosIniciados) return;
 
-    if (!/^\d{17,20}$/.test(id)) {
-      return responder(i, '❌ ID inválido.');
-    }
+  intervalosIniciados = true;
 
-    await i.guild.members.unban(id);
+  setInterval(() => {
+    if (!cliente.user) return;
 
-    return responder(i, '✅ Banimento removido.');
-  }
+    const total = cliente.guilds.cache.reduce(
+      (soma, guild) => soma + (guild.memberCount || 0),
+      0
+    );
 
-  // ---------------- AJUDA ----------------
-
-  if (comando === 'ajuda') {
-    const todos = [
-      ...comandos,
-      ...extras.comandos,
-      ...designer.comandos
+    const frases = [
+      `👥 ${total} membros`,
+      '🌑 SHADOW X',
+      'Use /ajuda'
     ];
 
-    const lista = todos
-      .map(c => `\`/${c.name}\` — ${c.description}`)
-      .join('\n');
-
-    const embed = painel(
-      '📚 CENTRAL DE COMANDOS',
-      lista.slice(0, 4000)
+    cliente.user.setActivity(
+      frases[Math.floor(Date.now() / 30000) % frases.length],
+      { type: 4 }
     );
+  }, 30000);
 
-    return i.editReply({ embeds: [embed] });
-  }
-
-  // ---------------- STATUS ----------------
-
-  if (comando === 'status') {
-    const sim = v => v ? '🟢 Ligado' : '🔴 Desligado';
-
-    return responder(
-      `**SHADOW X — STATUS**\n\n` +
-      `Anti-raid: ${sim(config.antiraid)}\n` +
-      `Anti-spam: ${sim(config.antispam)}\n` +
-      `Modo descanso: ${sim(config.dormindo)}\n` +
-      `Cargo automático: ${config.autocargo ? `<@&${config.autocargo}>` : 'Não configurado'}`
-    );
-  }
-
-  // ---------------- LIMPAR ----------------
-
-  if (comando === 'limpar') {
-    const quantidade = i.options.getInteger('quantidade');
-
-    const apagadas = await i.channel.bulkDelete(quantidade, true);
-
-    return responder(i, `🧹 ${apagadas.size} mensagens apagadas. Mensagens antigas podem não ser removidas.`);
-  }
-
-  // ---------------- MODERAÇÃO ----------------
-
-  if (['expulsar', 'banir', 'castigo'].includes(comando)) {
-    const alvo = await i.guild.members.fetch(
-      i.options.getUser('membro').id
-    ).catch(() => null);
-
-    if (!alvo) {
-      return responder(i, '❌ Esse membro não está mais no servidor.');
-    }
-
-    if (
-      alvo.id === i.user.id ||
-      alvo.id === bot.user.id ||
-      !alvo.manageable
-    ) {
-      return responder(i, '❌ Não posso moderar esse membro. Confira a hierarquia.');
-    }
-
-    if (comando === 'expulsar') {
-      await alvo.kick(`Expulso por ${i.user.tag}`);
-    } else if (comando === 'banir') {
-      await alvo.ban({ reason: `Banido por ${i.user.tag}` });
-    } else {
-      await alvo.timeout(
-        10 * 60 * 1000,
-        `Castigo aplicado por ${i.user.tag}`
+  setInterval(() => {
+    for (const guild of cliente.guilds.cache.values()) {
+      const canal = guild.channels.cache.find(
+        x => x.name.startsWith('👥・membros-')
       );
-    }
 
-    await log(i.guild, `${i.user} executou /${comando} em ${alvo.user.tag}.`);
+      if (!canal) continue;
 
-    return responder(
-      comando === 'castigo'
-        ? '⏳ Timeout de 10 minutos aplicado.'
-        : '✅ Ação executada.'
-    );
-  }
+      const nome = `👥・membros-${guild.memberCount}`;
 
-  // ---------------- BOTÕES ----------------
-
-  if (!botaoInteracao) return;
-
-  const [acao, cargoId, donoId] = i.customId.split(':');
-
-  if (acao === 'verificar') {
-    const cargo = i.guild.roles.cache.get(cargoId);
-
-    if (!cargo) return responder(i, '❌ Cargo não encontrado.');
-
-    if (
-      cargo.managed ||
-      cargo.position >= i.guild.members.me.roles.highest.position
-    ) {
-      return responder(i, '❌ O bot não consegue entregar esse cargo.');
-    }
-
-    if (i.member.roles.cache.has(cargoId)) {
-      return responder(i, '✅ Você já está verificado.');
-    }
-
-    await i.member.roles.add(cargoId);
-
-    return responder(i, '✅ Você foi verificado!');
-  }
-
-  if (acao === 'ticket' || acao === 'suporte') {
-    const tipo = acao === 'ticket' ? 'compra' : 'suporte';
-    const nome = `${tipo}-${i.user.id}`;
-
-    const aberto = i.guild.channels.cache.find(
-      c => c.name === nome
-    );
-
-    if (aberto) {
-      return responder(i, `Você já possui um ticket aberto: ${aberto}`);
-    }
-
-    const cargo = i.guild.roles.cache.get(cargoId);
-
-    if (!cargo) {
-      return responder(i, '❌ O cargo da equipe não existe mais.');
-    }
-
-    const permissoes = [
-      P.ViewChannel,
-      P.SendMessages,
-      P.ReadMessageHistory,
-      P.AttachFiles
-    ];
-
-    const canal = await i.guild.channels.create({
-      name: nome,
-      type: ChannelType.GuildText,
-      parent: i.channel.parentId || undefined,
-      permissionOverwrites: [
-        {
-          id: i.guild.id,
-          deny: [P.ViewChannel]
-        },
-        {
-          id: i.user.id,
-          allow: permissoes
-        },
-        {
-          id: cargo.id,
-          allow: permissoes
-        },
-        {
-          id: bot.user.id,
-          allow: permissoes.concat([P.ManageChannels])
-        }
-      ]
-    });
-
-    await canal.send({
-      content: `${i.user} <@&${cargo.id}>`,
-      embeds: [
-        painel(
-          tipo === 'compra' ? '🛒 TICKET DE COMPRA' : '🎧 TICKET DE SUPORTE',
-          tipo === 'compra'
-            ? 'Descreva o produto ou serviço desejado. Nunca envie senhas.'
-            : 'Explique seu problema para a equipe. Nunca envie senhas.'
-        )
-      ],
-      components: [
-        botao(
-          `fechar:${cargo.id}:${i.user.id}`,
-          'Fechar ticket',
-          ButtonStyle.Danger
-        )
-      ],
-      allowedMentions: {
-        users: [i.user.id],
-        roles: [cargo.id]
+      if (canal.name !== nome) {
+        canal.setName(nome).catch(e => {
+          console.error(
+            'Erro ao atualizar contador:',
+            e.message
+          );
+        });
       }
-    });
-
-    return responder(i, `✅ Ticket criado: ${canal}`);
-  }
-
-  if (acao === 'fechar') {
-    const pode =
-      i.user.id === donoId ||
-      i.member.roles.cache.has(cargoId) ||
-      i.memberPermissions.has(P.Administrator);
-
-    if (!pode) {
-      return responder(i, '❌ Você não pode fechar este ticket.');
     }
-
-    await responder(i, '🔒 Fechando ticket...');
-
-    await log(i.guild, `${i.user} fechou o ticket ${i.channel.name}.`);
-
-    await i.channel.delete('Ticket fechado pelo SHADOW X');
-  }
+  }, 10 * 60 * 1000);
 }
 
 // ======================================================
-// ROTEADOR DE INTERAÇÕES
+// EXPORTAÇÕES
 // ======================================================
 
-bot.on(Events.InteractionCreate, async i => {
-  if (!i.inGuild()) return;
-
-  const suportada =
-    i.isChatInputCommand() ||
-    i.isButton() ||
-    i.isModalSubmit() ||
-    i.isStringSelectMenu();
-
-  if (!suportada) return;
-
-  try {
-    const designerInteracao =
-      (i.isChatInputCommand() && designer.nomes.has(i.commandName)) ||
-      (i.isButton() && i.customId.startsWith('sd:')) ||
-      (i.isStringSelectMenu() && i.customId.startsWith('sd:')) ||
-      (i.isModalSubmit() && i.customId.startsWith('sd:'));
-
-    if (designerInteracao) {
-      await designer.tratar(i);
-      return;
-    }
-
-    if (
-      i.isChatInputCommand() &&
-      extras.nomes.has(i.commandName)
-    ) {
-      if (config.dormindo) {
-        return responder(i, '😴 O SHADOW X está dormindo.');
-      }
-
-      await extras.tratar(i);
-      return;
-    }
-
-    await tratar(i);
-  } catch (e) {
-    console.error('Erro na interação:', e);
-
-    const aviso =
-      '❌ Não consegui executar. Verifique as permissões, os cargos e tente novamente.';
-
-    await responder(i, aviso).catch(() => {});
-  }
-});
-
-// ======================================================
-// PAINEL WEB
-// ======================================================
-
-function limpar(valor) {
-  return String(valor ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  })[c]);
-}
-
-function canaisHTML() {
-  return bot.channels.cache
-    .filter(c =>
-      c.type === ChannelType.GuildText &&
-      c.name !== 'shadow-config' &&
-      c.name !== 'shadow-automacoes'
-    )
-    .map(c =>
-      `<option value="${c.id}" ${c.id === config.canal ? 'selected' : ''}># ${limpar(c.name)}</option>`
-    )
-    .join('');
-}
-
-function pagina(aviso = '') {
-  return `<!doctype html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SHADOW X | Painel</title>
-<style>
-*{box-sizing:border-box}
-body{
-  margin:0;
-  padding:24px;
-  background:#090909;
-  color:#f5f5f5;
-  font:15px Arial,sans-serif
-}
-main{max-width:680px;margin:30px auto}
-header{
-  padding:25px;
-  border:1px solid #333;
-  border-radius:18px;
-  background:#111
-}
-.logo{font-size:12px;letter-spacing:5px;color:#aaa}
-h1{font-size:30px;margin:12px 0}
-p{color:#aaa;line-height:1.6}
-section{
-  margin-top:18px;
-  padding:22px;
-  background:#111;
-  border:1px solid #303030;
-  border-radius:16px
-}
-label{display:block;margin:15px 0 7px;color:#ddd}
-input,select,textarea{
-  display:block;
-  width:100%;
-  padding:13px;
-  background:#080808;
-  color:white;
-  border:1px solid #393939;
-  border-radius:9px;
-  font:inherit
-}
-textarea{resize:vertical}
-button,.link{
-  display:block;
-  width:100%;
-  padding:14px;
-  margin-top:18px;
-  border:0;
-  border-radius:9px;
-  background:#fff;
-  color:#000;
-  text-align:center;
-  font-weight:bold;
-  text-decoration:none;
-  cursor:pointer
-}
-.link{background:#222;color:white;border:1px solid #444}
-.aviso{color:#fff;background:#202020;padding:12px;border-radius:8px}
-small{color:#888}
-</style>
-</head>
-<body>
-<main>
-<header>
-<div class="logo">SHADOW X • CONTROL CENTER</div>
-<h1>Painel de controle</h1>
-<p>Gerencie as boas-vindas e publique mensagens personalizadas.</p>
-</header>
-
-<section>
-<h2>Boas-vindas</h2>
-${aviso ? `<p class="aviso">${limpar(aviso)}</p>` : ''}
-
-<form method="post" action="/salvar">
-<label>Canal de boas-vindas</label>
-<select name="canal">
-<option value="">Desativado</option>
-${canaisHTML()}
-</select>
-
-<label>Título</label>
-<input name="titulo" maxlength="256" required value="${limpar(config.titulo)}">
-
-<label>Mensagem</label>
-<textarea name="texto" rows="8" maxlength="1500" required>${limpar(config.texto)}</textarea>
-
-<small>Use {membro} para mencionar o novo integrante.</small>
-<button type="submit">Salvar configurações</button>
-</form>
-</section>
-
-<section>
-<h2>SHADOW DESIGNER</h2>
-<p>Crie uma mensagem personalizada e publique diretamente no Discord.</p>
-<a class="link" href="/designer">Abrir editor de mensagens</a>
-</section>
-
-<section>
-<h2>Estado do bot</h2>
-<p>Modo descanso: <strong>${config.dormindo ? 'Ativado' : 'Desativado'}</strong></p>
-<p>Anti-raid: <strong>${config.antiraid ? 'Ativado' : 'Desativado'}</strong></p>
-<p>Anti-spam: <strong>${config.antispam ? 'Ativado' : 'Desativado'}</strong></p>
-</section>
-</main>
-</body>
-</html>`;
-}
-
-function paginaDesigner(aviso = '') {
-  return `<!doctype html>
-<html lang="pt-BR">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SHADOW DESIGNER</title>
-<style>
-*{box-sizing:border-box}
-body{background:#090909;color:#eee;font:15px Arial;padding:24px}
-main{max-width:650px;margin:25px auto}
-section{background:#111;border:1px solid #333;border-radius:16px;padding:22px}
-label{display:block;margin:14px 0 7px}
-input,select,textarea{width:100%;padding:13px;background:#080808;color:white;border:1px solid #444;border-radius:8px;font:inherit}
-textarea{resize:vertical}
-button,a{display:block;width:100%;padding:14px;margin-top:18px;border:0;border-radius:8px;background:#fff;color:#000;text-align:center;text-decoration:none;font-weight:bold}
-a{background:#222;color:#fff;border:1px solid #444}
-p{color:#aaa;line-height:1.6}
-</style>
-</head>
-<body>
-<main>
-<section>
-<h1>◼ SHADOW DESIGNER</h1>
-<p>Editor de mensagens do SHADOW X.</p>
-${aviso ? `<p>${limpar(aviso)}</p>` : ''}
-<form method="post" action="/designer/publicar">
-<label>Canal</label>
-<select name="canal" required>${canaisHTML()}</select>
-<label>Modelo</label>
-<select name="modelo">
-<option value="anuncio">Anúncio</option>
-<option value="vendas">Vendas</option>
-<option value="suporte">Suporte</option>
-<option value="regras">Regras</option>
-<option value="parceria">Parceria</option>
-<option value="evento">Evento</option>
-<option value="atualizacao">Atualização</option>
-<option value="personalizado">Personalizado</option>
-</select>
-<label>Título</label>
-<input name="titulo" maxlength="256" required>
-<label>Mensagem</label>
-<textarea name="texto" maxlength="4000" rows="8" required></textarea>
-<label>Imagem HTTPS (opcional)</label>
-<input name="imagem" maxlength="500" placeholder="https://...">
-<button type="submit">Publicar mensagem</button>
-</form>
-<a href="/">Voltar ao painel</a>
-</section>
-</main>
-</body>
-</html>`;
-}
-
-// ======================================================
-// SERVIDOR EXPRESS
-// ======================================================
-
-const app = express();
-
-app.disable('x-powered-by');
-
-app.get('/ping', (req, res) => {
-  res.status(200).send('SHADOW X online');
-});
-
-app.use(express.urlencoded({
-  extended: false,
-  limit: '30kb'
-}));
-
-// Autenticação do painel.
-app.use((req, res, next) => {
-  const esperado =
-    'Basic ' + Buffer.from(`admin:${SENHA}`).toString('base64');
-
-  if (req.headers.authorization === esperado) {
-    return next();
-  }
-
-  res.set('WWW-Authenticate', 'Basic realm="SHADOW X"');
-  return res.status(401).send('Acesso negado.');
-});
-
-// Verificação simples de origem para formulários.
-function origemValida(req, res) {
-  const origem = req.headers.origin;
-
-  if (!origem) return true;
-
-  try {
-    return new URL(origem).host === req.headers.host;
-  } catch {
-    res.status(403).send('Origem inválida.');
-    return false;
-  }
-}
-
-app.get('/', (req, res) => {
-  res.send(pagina(req.query.ok ? 'Configurações salvas.' : ''));
-});
-
-app.post('/salvar', async (req, res) => {
-  if (!origemValida(req, res)) return;
-
-  if (!memoria) {
-    return res.status(503).send('O bot ainda está iniciando.');
-  }
-
-  const canal = String(req.body.canal || '');
-  const titulo = String(req.body.titulo || '').trim();
-  const texto = String(req.body.texto || '').replace(/\r/g, '').trim();
-
-  if (titulo.length < 1 || texto.length < 1) {
-    return res.status(400).send('Título e mensagem são obrigatórios.');
-  }
-
-  if (canal) {
-    const destino = bot.channels.cache.get(canal);
-
-    if (
-      !destino ||
-      !destino.isTextBased() ||
-      destino.guild.id !== guildPrincipalId
-    ) {
-      return res.status(400).send('Canal inválido.');
-    }
-  }
-
-  config.canal = canal;
-  config.titulo = titulo.slice(0, 256);
-  config.texto = texto.slice(0, 1500);
-
-  try {
-    await salvar();
-    return res.redirect('/?ok=1');
-  } catch (e) {
-    console.error('Erro ao salvar painel:', e.message);
-    return res.status(500).send('Não consegui salvar as configurações.');
-  }
-});
-
-// Editor web do SHADOW DESIGNER.
-app.get('/designer', (req, res) => {
-  res.send(paginaDesigner());
-});
-
-app.post('/designer/publicar', async (req, res) => {
-  if (!origemValida(req, res)) return;
-
-  const canal = bot.channels.cache.get(String(req.body.canal || ''));
-
-  if (
-    !canal ||
-    !canal.isTextBased() ||
-    canal.guild.id !== guildPrincipalId
-  ) {
-    return res.status(400).send('Canal inválido.');
-  }
-
-  const titulo = String(req.body.titulo || '').trim().slice(0, 256);
-  const texto = String(req.body.texto || '').trim().slice(0, 4000);
-  const imagem = String(req.body.imagem || '').trim();
-
-  if (!titulo || !texto) {
-    return res.status(400).send('Preencha o título e a mensagem.');
-  }
-
-  const embed = painel(titulo, texto);
-
-  if (imagem) {
-    try {
-      const url = new URL(imagem);
-
-      if (url.protocol !== 'https:') {
-        return res.status(400).send('A imagem precisa usar HTTPS.');
-      }
-
-      embed.setImage(url.toString());
-    } catch {
-      return res.status(400).send('URL da imagem inválida.');
-    }
-  }
-
-  try {
-    await canal.send({
-      embeds: [embed],
-      allowedMentions: { parse: [] }
-    });
-
-    return res.send(paginaDesigner('Mensagem publicada com sucesso.'));
-  } catch (e) {
-    console.error('Erro no Designer web:', e.message);
-    return res.status(500).send('Não consegui publicar a mensagem.');
-  }
-});
-
-app.listen(process.env.PORT || 3000, '0.0.0.0', () => {
-  console.log('Painel web SHADOW X iniciado.');
-});
-
-// ======================================================
-// ENCERRAMENTO E ERROS
-// ======================================================
-
-process.on('unhandledRejection', erro => {
-  console.error('Promise não tratada:', erro);
-});
-
-process.on('uncaughtException', erro => {
-  console.error('Erro inesperado:', erro);
-});
-
-bot.login(TOKEN).catch(e => {
-  console.error('Falha no login do Discord:', e.message);
-});
+module.exports = {
+  comandos: comandosJSON,
+  nomes,
+  tratar,
+  iniciar
+};
