@@ -55,6 +55,9 @@ $&`],
   ['rota mensagem', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./enviar').eh(i)) return require('./enviar').tratar(i);"],
   ['comando painel', /\.\.\.require\('\.\/enviar'\)\.comandos/g, "$&, ...require('./painel').comandos"],
   ['rota painel', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./painel').eh(i)) return require('./painel').tratar(i);"],
+  ['comando parceria', /\.\.\.require\('\.\/enviar'\)\.comandos/g, "$&, ...require('./parcerias').comandos"],
+  ['rota parceria', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./parcerias').eh(i)) return require('./parcerias').tratar(i);"],
+  ['ligar parcerias', /require\('\.\/premium'\)\.iniciar\(bot\);/, "$&\n    require('./parcerias').iniciar(bot);"],
 ]);
 
 ajustar('automacoes.js', [
@@ -97,4 +100,9 @@ ajustar('extras.js', [
 `],
   ['cor roxa', /const COR = 0xFFFFFF;/, 'const COR = 0x8B5CF6;'],
   ['status duplicado', /setInterval\(\(\) => \{\s*if \(!cliente\.user\)[\s\S]*?\}, 30000\);/, ''],
+]);
+
+// convites são permitidos dentro dos tickets de parceria
+ajustar('seguranca.js', [
+  ['liberar parceria', /if \(m\.member\.permissions\.has\(P\.ManageMessages\)\) return;/, "$&\n    if (m.channel.name?.startsWith('parceria-') && !/@(everyone|here)/.test(m.content || '') && m.mentions.users.size < 5) return;"],
 ]);
