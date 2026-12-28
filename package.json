@@ -1,6 +1,6 @@
 {
   "scripts": {
-    "start": "node corrigir.js && node index.js"
+    "start": "node corrigir.js && node -r ./unicos.js index.js"
   },
   "dependencies": {
     "discord.js": "^14",
