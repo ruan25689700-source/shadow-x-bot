@@ -53,6 +53,8 @@ $&`],
   ['botões no ticket de compra', /components: \[\s*botao\(\s*`sp:fechar:\$\{cargo\.id\}:\$\{i\.user\.id\}`,\s*'Fechar ticket',\s*ButtonStyle\.Danger\s*\)\s*\]/, "components: require('./suporte').botoes(cargo.id, i.user.id)"],
   ['comando mensagem', /\.\.\.require\('\.\/suporte'\)\.comandos/g, "$&, ...require('./enviar').comandos"],
   ['rota mensagem', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./enviar').eh(i)) return require('./enviar').tratar(i);"],
+  ['comando painel', /\.\.\.require\('\.\/enviar'\)\.comandos/g, "$&, ...require('./painel').comandos"],
+  ['rota painel', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./painel').eh(i)) return require('./painel').tratar(i);"],
 ]);
 
 ajustar('automacoes.js', [
