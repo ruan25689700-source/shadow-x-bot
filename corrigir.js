@@ -58,6 +58,19 @@ $&`],
   ['comando parceria', /\.\.\.require\('\.\/enviar'\)\.comandos/g, "$&, ...require('./parcerias').comandos"],
   ['rota parceria', /bot\.on\(Events\.InteractionCreate, async i => \{/, "$&\n  if (require('./parcerias').eh(i)) return require('./parcerias').tratar(i);"],
   ['ligar parcerias', /require\('\.\/premium'\)\.iniciar\(bot\);/, "$&\n    require('./parcerias').iniciar(bot);"],
+  ['remover comandos repetidos', /const express = require\('express'\);/, () => `const express = require('express');
+{
+  const { GuildApplicationCommandManager: Gerente } = require('discord.js');
+  const original = Gerente.prototype.set;
+  Gerente.prototype.set = function (lista, ...resto) {
+    const unicos = new Map();
+    for (const c of lista) {
+      if (unicos.has(c.name)) console.log('Comando repetido ignorado: /' + c.name);
+      else unicos.set(c.name, c);
+    }
+    return original.call(this, [...unicos.values()], ...resto);
+  };
+}`],
 ]);
 
 ajustar('automacoes.js', [
