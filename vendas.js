@@ -1,6 +1,6 @@
 // SHADOW X: venda automática com Pix (Mercado Pago)
 const { randomUUID } = require('crypto');
-const { Client, Events, GuildApplicationCommandManager: Gerente, SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits: P, MessageFlags } = require('discord.js');
+const { Client, Events, GuildApplicationCommandManager: Gerente, SlashCommandBuilder, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, RoleSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, PermissionFlagsBits: P, MessageFlags } = require('discord.js');
 
 const privado = { flags: MessageFlags.Ephemeral };
 const ocupados = new Set();
@@ -8,16 +8,7 @@ const cartao = (t, d) => new EmbedBuilder().setColor(0x8b5cf6).setTitle(t).setDe
 const linha = (c) => new ActionRowBuilder().addComponents(c);
 const reais = (v) => v.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 const admin = (n, d) => new SlashCommandBuilder().setName(n).setDescription(d).setDefaultMemberPermissions(P.Administrator);
-const comandos = [
-  admin('produto', 'Cadastra um produto da loja Pix')
-    .addStringOption((o) => o.setName('nome').setDescription('Nome').setRequired(true).setMaxLength(80))
-    .addNumberOption((o) => o.setName('preco').setDescription('Preço em reais').setRequired(true).setMinValue(0.01).setMaxValue(10000))
-    .addRoleOption((o) => o.setName('cargo').setDescription('Cargo entregue'))
-    .addStringOption((o) => o.setName('entrega').setDescription('Link ou texto entregue').setMaxLength(1000)),
-  admin('removerproduto', 'Remove um produto')
-    .addStringOption((o) => o.setName('nome').setDescription('Nome exato').setRequired(true)),
-  admin('lojapix', 'Publica a loja com Pix neste canal'),
-].map((c) => c.toJSON());
+const comandos = [admin('painelloja', 'Abre o painel de controle da loja').toJSON()];
 
 async function banco(guild, nome) {
   return guild.channels.cache.find((c) => c.name === nome) || guild.channels.create({
@@ -73,39 +64,114 @@ async function conferir(guild, registro) {
   } finally { ocupados.delete(m.id); }
 }
 
-async function agir(i) {
-  const g = i.guild;
-  if (i.isChatInputCommand()) {
-    await i.deferReply(privado);
-    if (!i.memberPermissions.has(P.Administrator)) return i.editReply('Só administradores.');
-    const produtos = await ler(g, 'shadow-produtos');
-    const nome = i.options.getString('nome')?.trim();
-    const antigo = produtos.find((p) => p.d.nome === nome);
+const botao = (id, texto, estilo = ButtonStyle.Secondary) => new ButtonBuilder().setCustomId(id).setLabel(texto).setStyle(estilo);
 
-    if (i.commandName === 'removerproduto') {
-      if (!antigo) return i.editReply('Não achei esse produto.');
-      await antigo.m.delete();
-      return i.editReply('🗑️ Removido. Publique a loja de novo.');
+function formulario(id, titulo, campos) {
+  return new ModalBuilder().setCustomId(id).setTitle(titulo).addComponents(campos.map(([nome, rotulo, valor, max, obrigatorio, longo]) => {
+    const c = new TextInputBuilder().setCustomId(nome).setLabel(rotulo).setMaxLength(max).setRequired(obrigatorio)
+      .setStyle(longo ? TextInputStyle.Paragraph : TextInputStyle.Short);
+    if (valor) c.setValue(String(valor));
+    return linha(c);
+  }));
+}
+const formProduto = (id, d = {}) => formulario(`vd:a:salvar:${id}`, 'Produto', [
+  ['nome', 'Nome do produto', d.nome, 80, true],
+  ['preco', 'Preço em reais (ex: 9,90)', d.preco?.toFixed(2).replace('.', ','), 10, true],
+  ['entrega', 'Link ou texto entregue (opcional)', d.entrega, 1000, false, true],
+]);
+const menuProdutos = (id, produtos) => linha(new StringSelectMenuBuilder().setCustomId(id).setPlaceholder('Escolha o produto')
+  .addOptions(produtos.map((p) => ({ label: p.d.nome, description: reais(p.d.preco), value: p.m.id }))));
+const prontos = (produtos) => produtos.filter((p) => p.d.cargo || p.d.entrega);
+
+const abrirPainel = () => ({
+  embeds: [cartao('⚙️ PAINEL DA LOJA', 'Escolha o que deseja fazer.')],
+  components: [
+    new ActionRowBuilder().addComponents(botao('vd:a:novo', '➕ Novo produto', ButtonStyle.Success), botao('vd:a:editar', '✏️ Editar', ButtonStyle.Primary), botao('vd:a:remover', '🗑️ Remover', ButtonStyle.Danger)),
+    new ActionRowBuilder().addComponents(botao('vd:a:cargo', '🎭 Cargo entregue'), botao('vd:a:publicar', '📢 Publicar loja', ButtonStyle.Success), botao('vd:a:pedidos', '🧾 Pix em aberto')),
+  ],
+});
+
+async function gerenciar(i) {
+  const g = i.guild;
+  if (!i.memberPermissions.has(P.Administrator)) return i.reply({ content: 'Só administradores.', ...privado });
+  if (i.isChatInputCommand()) return i.reply({ ...abrirPainel(), ...privado });
+  const [, , acao, id] = i.customId.split(':');
+
+  // formulários precisam ser a primeira resposta
+  if (acao === 'novo') return i.showModal(formProduto('novo'));
+  if (acao === 'publicar') {
+    return i.showModal(formulario('vd:a:loja', 'Publicar neste canal', [
+      ['titulo', 'Título', '💎 LOJA SHADOW X', 256, true],
+      ['texto', 'Mensagem', 'Escolha o item, pague por Pix e receba na hora.', 1500, true, true],
+      ['imagem', 'Link do banner (opcional)', '', 500, false],
+    ]));
+  }
+  if (acao === 'sel' && id === 'editar') {
+    const p = (await ler(g, 'shadow-produtos')).find((x) => x.m.id === i.values[0]);
+    return p ? i.showModal(formProduto(p.m.id, p.d)) : i.reply({ content: 'Produto não encontrado.', ...privado });
+  }
+
+  await i.deferReply(privado);
+  const produtos = await ler(g, 'shadow-produtos');
+  const achar = (pid) => produtos.find((p) => p.m.id === pid);
+
+  if (['editar', 'remover', 'cargo'].includes(acao)) {
+    if (!produtos.length) return i.editReply('Nenhum produto cadastrado.');
+    return i.editReply({ content: 'Qual produto?', components: [menuProdutos(`vd:a:sel:${acao}`, produtos)] });
+  }
+  if (acao === 'sel') {
+    const p = achar(i.values[0]);
+    if (!p) return i.editReply('Produto não encontrado.');
+    if (id === 'remover') {
+      return i.editReply({ content: `Remover **${p.d.nome}**?`, components: [linha(botao(`vd:a:apagar:${p.m.id}`, 'Sim, remover', ButtonStyle.Danger))] });
     }
-    if (i.commandName === 'produto') {
-      const cargo = i.options.getRole('cargo');
-      const entrega = i.options.getString('entrega');
-      if (!cargo && !entrega) return i.editReply('Informe um cargo ou um texto de entrega.');
-      if (cargo && (cargo.managed || cargo.position >= g.members.me.roles.highest.position || cargo.permissions.has(P.Administrator))) {
-        return i.editReply('Não posso vender esse cargo. Confira a hierarquia e as permissões dele.');
-      }
-      if (!antigo && produtos.length >= 25) return i.editReply('Limite de 25 produtos.');
-      await antigo?.m.delete();
-      await guardar(g, 'shadow-produtos', { nome, preco: Math.round(i.options.getNumber('preco') * 100) / 100, cargo: cargo?.id, entrega });
-      return i.editReply('✅ Produto salvo. Use /lojapix no canal da loja.');
+    return i.editReply({ content: `Qual cargo **${p.d.nome}** entrega?`, components: [linha(new RoleSelectMenuBuilder().setCustomId(`vd:a:pcargo:${p.m.id}`))] });
+  }
+  if (acao === 'apagar') {
+    await achar(id)?.m.delete();
+    return i.editReply('🗑️ Removido. Publique a loja de novo.');
+  }
+  if (acao === 'pcargo') {
+    const p = achar(id);
+    const cargo = g.roles.cache.get(i.values[0]);
+    if (!p || !cargo) return i.editReply('Não encontrei.');
+    if (cargo.id === g.id || cargo.managed || cargo.position >= g.members.me.roles.highest.position || cargo.permissions.any([P.Administrator, P.ManageGuild, P.ManageRoles, P.ManageChannels, P.BanMembers, P.KickMembers])) {
+      return i.editReply('Não posso vender esse cargo: ele é alto demais ou tem permissão de equipe.');
     }
-    if (!produtos.length) return i.editReply('Cadastre um produto com /produto.');
-    const menu = new StringSelectMenuBuilder().setCustomId('vd:escolher').setPlaceholder('Selecione o item que deseja comprar')
-      .addOptions(produtos.map((p) => ({ label: p.d.nome, description: reais(p.d.preco), value: p.m.id })));
-    const lista = produtos.map((p) => `⚡ **${p.d.nome}**: ${reais(p.d.preco)}`).join('\n');
-    await i.channel.send({ embeds: [cartao('💎 LOJA SHADOW X', `Pagamento por **Pix** com entrega automática.\n\n${lista}`)], components: [linha(menu)] });
+    await p.m.edit(JSON.stringify({ ...p.d, cargo: cargo.id }));
+    return i.editReply(`✅ **${p.d.nome}** agora entrega ${cargo}.`);
+  }
+  if (acao === 'salvar') {
+    const nome = i.fields.getTextInputValue('nome').trim();
+    const preco = Math.round(Number(i.fields.getTextInputValue('preco').replace(',', '.')) * 100) / 100;
+    const entrega = i.fields.getTextInputValue('entrega').trim() || undefined;
+    if (!nome || !(preco >= 0.01 && preco <= 10000)) return i.editReply('Confira o nome e o preço.');
+    const atual = achar(id);
+    if (!atual && produtos.length >= 25) return i.editReply('Limite de 25 produtos.');
+    const dados = JSON.stringify({ ...atual?.d, nome, preco, entrega });
+    if (atual) await atual.m.edit(dados);
+    else await (await banco(g, 'shadow-produtos')).send({ content: dados, allowedMentions: { parse: [] } });
+    return i.editReply('✅ Salvo. Se ele entrega um cargo, toque em **Cargo entregue**.');
+  }
+  if (acao === 'loja') {
+    const lista = prontos(produtos);
+    if (!lista.length) return i.editReply('Cadastre um produto com cargo ou texto de entrega.');
+    const embed = cartao(i.fields.getTextInputValue('titulo'),
+      `${i.fields.getTextInputValue('texto')}\n\n${lista.map((p) => `⚡ **${p.d.nome}**: ${reais(p.d.preco)}`).join('\n')}`.slice(0, 4096));
+    const imagem = i.fields.getTextInputValue('imagem').trim();
+    if (imagem.startsWith('https://') && URL.canParse(imagem)) embed.setImage(imagem);
+    await i.channel.send({ embeds: [embed], components: [menuProdutos('vd:escolher', lista)], allowedMentions: { parse: [] } });
     return i.editReply('✅ Loja publicada.');
   }
+  if (acao === 'pedidos') {
+    const pedidos = await ler(g, 'shadow-pedidos');
+    return i.editReply({ content: pedidos.map((p) => `<@${p.d.usuario}>: ${p.d.nome}, ${reais(p.d.preco)}`).join('\n').slice(0, 1900) || 'Nenhum Pix em aberto.', allowedMentions: { parse: [] } });
+  }
+}
+
+async function agir(i) {
+  const g = i.guild;
+  if (i.isChatInputCommand() || i.customId.startsWith('vd:a:')) return gerenciar(i);
 
   const [, acao, id] = i.customId.split(':');
   if (acao === 'escolher') {
@@ -120,7 +186,7 @@ async function agir(i) {
   }
   if (!process.env.MP_TOKEN) return i.editReply('A loja ainda não foi configurada.');
   const produto = (await ler(g, 'shadow-produtos')).find((p) => p.m.id === id);
-  if (!produto) return i.editReply('Esse produto não existe mais.');
+  if (!produto || !(produto.d.cargo || produto.d.entrega)) return i.editReply('Esse produto não existe mais.');
   const email = i.fields.getTextInputValue('email').trim();
   if (!/^\S+@\S+\.\S+$/.test(email)) return i.editReply('E-mail inválido.');
   if ((await ler(g, 'shadow-pedidos')).some((p) => p.d.usuario === i.user.id && p.d.expira > Date.now())) {
